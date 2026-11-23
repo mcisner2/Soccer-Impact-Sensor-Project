@@ -1,6 +1,6 @@
 // firmware.ino
-// Step 7: the session state machine runs everything. Calibration is still a placeholder, replaced
-// by Edward's module later. The peak detector is Edward's (detector.h / detector.cpp).
+// Step 8: the session state machine runs everything. Calibration (calibration.h / .cpp, spec 5.1) and the
+// peak detector (detector.h / .cpp, spec 5.2) are Edward's modules.
 
 #include "config.h"
 #include "imu.h"
@@ -61,9 +61,12 @@ void onImuSample(const ImuSample& sample)
         return;
     }
 
-    // Calibration is still the placeholder, so the gyro bias is not removed yet. When Edward's calibration
-    // goes in, the sample goes through calibration::apply() first and the detector gets the result.
-    detector.feed(sample);  // the hook stays fast: events come out through popEvent() in loop()
+    // the re-zero looks at RAW samples and only changes the bias after 2 s of stillness, never mid-play
+    calibration::opportunisticUpdate(sample);
+
+    ImuSample calibrated;
+    calibration::apply(sample, calibrated);  // gyro bias removed, accel passed through
+    detector.feed(calibrated);  // the hook stays fast: events come out through popEvent() in loop()
 }
 
 void handleCommands()
@@ -154,8 +157,13 @@ void sendStatus(uint32_t nowMs)
     {
         status.flags |= packets::flagLowBattery;
     }
+    bool calStale = calibration::needsRefresh(lastTempC);  // die temp moved > 5 C since calibration, spec 5.1
+    if (calStale)
+    {
+        status.flags |= packets::flagCalStale;
+    }
 
-    // one code slot, so the most serious thing wins: session error, then battery, then GPS
+    // one code slot, so the most serious thing wins: session error, then battery, then GPS, then a stale calibration
     status.errorCode = session.errorCode();
     if (status.errorCode == 0 && battery.level() == BatteryLevel::warning)
     {
@@ -164,6 +172,10 @@ void sendStatus(uint32_t nowMs)
     if (status.errorCode == 0 && gps.degraded())
     {
         status.errorCode = 0x30;  // WARN_GPS_NO_FIX
+    }
+    if (status.errorCode == 0 && calStale)
+    {
+        status.errorCode = 0x40;  // WARN_CAL_STALE: the re-zero catches up at the next still moment, or press Recalibrate
     }
 
     uint8_t buffer[packets::statusSize];
@@ -221,7 +233,7 @@ void loop()
         sensorBle::sendTelemetry(buffer, sizeof(buffer));
     }
 
-    // The detector settles each event about 150 ms after the impact and queues it (up to 16), so drain the queue here
+    // The detector settles each event about one refractory period (config::detRefractoryMs, 700 ms) after the impact and queues it (up to 16), so drain the queue here
     DetectedEvent detected;
     while (detector.popEvent(detected))
     {

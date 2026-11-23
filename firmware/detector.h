@@ -4,16 +4,17 @@
 // Fixed memory, no heap, no Arduino calls, so it also builds on a laptop for host tests.
 //
 // Classes (decision table, a = peak dynamic acceleration, g = largest gyro magnitude from 150 ms before to 50 ms after):
-//                     g >= kick gyro   pass gyro <= g < kick gyro   g < pass gyro
-//   a >= 5 g          KICK             PASS                         HARD_IMPACT
-//   soft floor <= a   PASS             PASS                         TRAP
-//   < 5 g
-// With classifyPassTrap off it is the original rule: g >= kick gyro = KICK, otherwise HARD_IMPACT, floor 5 g.
+//                         g >= kick min gyro       pass gyro <= g < kick min gyro   g < pass gyro
+//   a >= kick min peak    KICK                     PASS                             HARD_IMPACT
+//   5 g <= a < kick min   PASS                     PASS                             HARD_IMPACT
+//   soft floor <= a < 5   PASS                     PASS                             TRAP
+// Peak acceleration decides kick vs pass, the gyro only says whether there was a swing at all.
+// With classifyPassTrap off it is the original rule: g >= kickGyroDps = KICK, otherwise HARD_IMPACT, floor 5 g.
 //
 // How it differs from the Python on purpose:
 //  - The threshold is causal: each 1 s block uses the 5 s that ended before the block started. (The prototype's
 //    batch version also looked at the block itself. On the synthetic sessions both gave identical events.)
-//  - An event comes out about one refractory period (150 ms) after the impact, not 50 ms as spec 5.2 says,
+//  - An event comes out about one refractory period (config::detRefractoryMs) after the impact, not 50 ms as spec 5.2 says,
 //    because "highest peak within the refractory period wins" cannot be decided any sooner.
 
 #pragma once
@@ -27,7 +28,7 @@ enum class EventClass : uint8_t
     unknown = 0,
     kick = 1,        // spec 6.3 codes
     hardImpact = 2,
-    pass = 3,        // controlled strike: swing between the pass and kick gyro limits, or any swing with a soft contact
+    pass = 3,        // a swing with a peak under the kick limit, or a big peak with a swing too slow for a kick
     trap = 4         // soft contact with almost no swing: the leg absorbing a ball
 };
 
@@ -46,10 +47,12 @@ struct DetectorParams
     uint32_t sampleRateHz;
     float kMad;
     float minPeakG;
-    float kickGyroDps;
+    float kickGyroDps;       // old rule only (classifyPassTrap off)
     bool classifyPassTrap;   // false = only KICK / HARD_IMPACT, same as the Python prototype
     float softMinPeakG;      // threshold floor used instead of minPeakG when classifyPassTrap is on (never above minPeakG)
     float passGyroDps;
+    float kickMinPeakG;      // classifyPassTrap on: a swing with a peak at or above this is a KICK
+    float kickMinGyroDps;    // classifyPassTrap on: and the swing must be at least this fast
     uint32_t refractoryMs;
     uint32_t gyroBeforeMs;
     uint32_t gyroAfterMs;

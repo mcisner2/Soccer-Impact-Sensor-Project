@@ -85,9 +85,9 @@ namespace session
         {
             case 0: return "UNKNOWN";
             case 1: return "KICK";
-            case 2: return "PASS";
-            case 3: return "TRAP";
-            case 4: return "GROUND_IMPACT";
+            case 2: return "HARD_IMPACT";
+            case 3: return "PASS";
+            case 4: return "TRAP";
             default: return "CLASS_" + std::to_string(eventClass);
         }
     }

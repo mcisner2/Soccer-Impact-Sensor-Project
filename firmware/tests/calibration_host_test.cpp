@@ -1,6 +1,6 @@
 // calibration_host_test.cpp
-// Tests calibration.cpp on a laptop, no ESP32 needed. From the firmware folder:
-//   g++ -std=c++17 -Wall -Wextra -I. calibration.cpp calibration_host_test.cpp -o cal_test && ./cal_test
+// Tests calibration.cpp on a laptop, no ESP32 needed. From the firmware folder (tests live in tests/ so the Arduino build ignores their main()):
+//   g++ -std=c++17 -Wall -Wextra -I. calibration.cpp tests/calibration_host_test.cpp -o cal_test && ./cal_test
 // The noise levels follow the ICM-20649 datasheet (gyro 0.0175 dps/sqrt(Hz), accel 285 ug/sqrt(Hz)) over ~110 Hz.
 
 #include <stdio.h>
@@ -99,9 +99,20 @@ int main()
     CHECK(calibration::state() == CalState::failed && !r.ok && r.errorCode == 0x01, "shaking -> NOT_STILL_ACCEL (0x01)");
 
     Scenario noisyGyro = still;
-    noisyGyro.gyroNoise = 1.0f;
+    noisyGyro.gyroNoise = 6.0f;
     r = runCalibration(noisyGyro);
-    CHECK(r.errorCode == 0x02, "noisy gyro -> NOT_STILL_GYRO (0x02)");
+    CHECK(r.errorCode == 0x02, "6 dps gyro noise -> NOT_STILL_GYRO (0x02)");
+
+    Scenario fidgety = still;
+    fidgety.gyroNoise = 1.0f;
+    r = runCalibration(fidgety);
+    CHECK(r.ok, "1 dps gyro noise passes the loose start limit (5 dps)");
+    fidgety.gyroNoise = 4.5f;
+    r = runCalibration(fidgety);
+    CHECK(r.ok && fabsf(r.gyroBiasDps[0] - still.gyroBias[0]) < 0.5f, "4.5 dps gyro noise still passes, and the bias is within 0.5 dps");
+    noisyGyro.gyroNoise = 5.5f;
+    r = runCalibration(noisyGyro);
+    CHECK(r.errorCode == 0x02, "5.5 dps gyro noise is over the start limit");
 
     Scenario bigBias = still;
     bigBias.gyroBias[0] = 7.0f;
@@ -169,6 +180,14 @@ int main()
     rotating.gyroBias[0] += 3.0f;
     feedSeconds(rotating, 6.0f);
     CHECK(calibration::result().gyroBiasDps[0] == before, "a 3 dps jump in a 'still' window is ignored as slow rotation");
+
+    // the re-zero keeps the strict 0.5 dps limit: a window that would pass the start check is not still enough
+    r = runCalibration(still);
+    before = r.gyroBiasDps[0];
+    Scenario fidgetyOff = slightlyOff;
+    fidgetyOff.gyroNoise = 1.0f;
+    feedSeconds(fidgetyOff, 6.0f);
+    CHECK(calibration::result().gyroBiasDps[0] == before, "re-zero ignores a 1 dps noisy window (strict 0.5 dps limit)");
 
     calibration::start();
     feedSeconds(slightlyOff, 4.0f);

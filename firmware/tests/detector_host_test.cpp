@@ -1,6 +1,6 @@
 // detector_host_test.cpp
-// Tests detector.cpp on a laptop, no ESP32 needed. From the firmware folder:
-//   g++ -std=c++17 -Wall -Wextra -I. detector.cpp detector_host_test.cpp -o det_test && ./det_test
+// Tests detector.cpp on a laptop, no ESP32 needed. From the firmware folder (tests live in tests/ so the Arduino build ignores their main()):
+//   g++ -std=c++17 -Wall -Wextra -I. detector.cpp tests/detector_host_test.cpp -o det_test && ./det_test
 // Tests 1 to 14 run in legacy mode (no PASS/TRAP), tests 15 onward check the PASS and TRAP rules with the default settings.
 // Samples are built so the dynamic acceleration equals the number you ask for: accel = (0, 0, 1 + g) gives | |a| - 1 | = g.
 
@@ -160,7 +160,7 @@ int main()
             det.feed(s);
             if (det.eventsWaiting() > 0) appeared = i;
         }
-        CHECK(appeared == kickAt + refractory, "event appears exactly one refractory period (150 ms) after the impact sample");
+        CHECK(appeared == kickAt + refractory, "event appears exactly one refractory period (config::detRefractoryMs) after the impact sample");
 
         Detector det2(legacy);
         for (uint32_t i = 0; i <= kickAt + 5; i++)
@@ -229,8 +229,8 @@ int main()
     {
         Detector det(legacy);
         std::vector<Spike> many;
-        for (uint32_t k = 0; k < 20; k++) many.push_back({ 2 * fs + k * fs / 2, 9.0f, 1000.0f, 5 });
-        std::vector<float> acc(14 * fs, 0.0f);
+        for (uint32_t k = 0; k < 20; k++) many.push_back({ 2 * fs + k * fs, 9.0f, 1000.0f, 5 });  // 1 s apart, wider than the refractory period
+        std::vector<float> acc(26 * fs, 0.0f);
         for (const Spike& s : many) acc[s.index] = s.accelG;
         for (uint32_t i = 0; i < acc.size(); i++)
         {
@@ -261,13 +261,16 @@ int main()
     }
 
 
-    // 15. the PASS / TRAP decision table. a = 12 g is a strong contact, 3.5 g a soft one. Gyro 1200 = hard swing, 400 = medium, 100 = almost none
+    // 15. the decision table. Peak g decides KICK vs PASS (8.5 g), the gyro only says whether there was a swing (250 dps) and a real one (400 dps)
     {
         struct Cell { float a; float g; EventClass expect; const char* name; };
         const Cell cells[] = {
             { 12.0f, 1200.0f, EventClass::kick,       "strong contact + hard swing = KICK" },
-            { 12.0f,  400.0f, EventClass::pass,       "strong contact + medium swing = PASS" },
+            { 12.0f,  300.0f, EventClass::pass,       "hard contact + gentle swing = PASS" },
+            { 12.0f,  500.0f, EventClass::kick,       "hard contact + medium swing = KICK (the old gyro-only rule called this PASS or HARD_IMPACT)" },
+            {  7.0f, 1200.0f, EventClass::pass,       "fast swing but only a 7 g contact = PASS (the old rule called this KICK)" },
             { 12.0f,  100.0f, EventClass::hardImpact, "strong contact + no swing = HARD_IMPACT" },
+            {  6.0f,  100.0f, EventClass::hardImpact, "6 g with no swing = HARD_IMPACT" },
             {  3.5f, 1200.0f, EventClass::pass,       "soft contact + hard swing = PASS" },
             {  3.5f,  400.0f, EventClass::pass,       "soft contact + medium swing = PASS" },
             {  3.5f,  100.0f, EventClass::trap,       "soft contact + no swing = TRAP" },
@@ -289,7 +292,8 @@ int main()
             return found ? ev[0].eventClass : EventClass::unknown;
         };
         bool f = false;
-        CHECK(classify(12.0f, 649.0f, f) == EventClass::pass && classify(12.0f, 650.0f, f) == EventClass::kick, "kick gyro limit is >= 650");
+        CHECK(classify(8.49f, 1200.0f, f) == EventClass::pass && classify(8.5f, 1200.0f, f) == EventClass::kick, "kick peak limit is >= 8.5 g");
+        CHECK(classify(12.0f, 399.0f, f) == EventClass::pass && classify(12.0f, 400.0f, f) == EventClass::kick, "kick swing limit is >= 400 dps");
         CHECK(classify(12.0f, 249.0f, f) == EventClass::hardImpact && classify(12.0f, 250.0f, f) == EventClass::pass, "pass gyro limit is >= 250");
         CHECK(classify(4.99f, 100.0f, f) == EventClass::trap && classify(5.0f, 100.0f, f) == EventClass::hardImpact, "5 g is where a trap becomes a hard impact");
         CHECK(classify(3.5f, 249.0f, f) == EventClass::trap && classify(3.5f, 250.0f, f) == EventClass::pass, "soft contact: pass gyro limit is >= 250 there too");
@@ -299,11 +303,12 @@ int main()
         CHECK(!f, "2.49 g is below the soft floor: no event");
     }
 
-    // 16b. with the shipped settings the soft floor is off: a 3.5 g contact is ignored, strong contacts still split into KICK / PASS / HARD_IMPACT
+    // 16b. shipped settings: soft floor 3.5 g. 3.4 g is invisible, 3.5 g is a TRAP (no swing) or a PASS (swing)
     {
         Detector det;
-        auto ev = run(det, 10 * fs, { { kickAt, 3.5f, 100.0f, 10 }, { 8 * fs, 12.0f, 400.0f, 10 } });
-        CHECK(ev.size() == 1 && ev[0].eventClass == EventClass::pass, "default settings: 3.5 g ignored (no TRAP), 12 g with a medium swing is a PASS");
+        auto ev = run(det, 12 * fs, { { kickAt, 3.4f, 100.0f, 10 }, { 6 * fs + 100, 3.6f, 100.0f, 10 }, { 8 * fs, 3.6f, 600.0f, 10 } });
+        CHECK(ev.size() == 2 && ev[0].eventClass == EventClass::trap && ev[1].eventClass == EventClass::pass,
+              "default settings: 3.4 g ignored, a soft contact without a swing is a TRAP, with a swing a PASS");
     }
 
     // 17. legacy mode really is the old behaviour
@@ -313,14 +318,16 @@ int main()
         CHECK(ev.size() == 1 && ev[0].eventClass == EventClass::hardImpact, "legacy: a 3.5 g contact is ignored, a medium swing is just HARD_IMPACT");
     }
 
-    // 18. kick and hard-impact confidence do not change when the soft floor is on
+    // 18. HARD_IMPACT confidence does not change with the mode. KICK confidence is now measured against the 8.5 g limit
     {
         Detector newMode;
         Detector oldMode(legacy);
-        auto a = run(newMode, 10 * fs, { { kickAt, 12.0f, 1200.0f, 10 }, { 8 * fs, 9.0f, 100.0f, 10 } });
-        auto b = run(oldMode, 10 * fs, { { kickAt, 12.0f, 1200.0f, 10 }, { 8 * fs, 9.0f, 100.0f, 10 } });
-        CHECK(a.size() == 2 && b.size() == 2 && fabsf(a[0].confidence - b[0].confidence) < 1e-6f && fabsf(a[1].confidence - b[1].confidence) < 1e-6f,
-              "KICK and HARD_IMPACT confidence are the same with the soft floor on or off");
+        auto a = run(newMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
+        auto b = run(oldMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
+        CHECK(a.size() == 1 && b.size() == 1 && fabsf(a[0].confidence - b[0].confidence) < 1e-6f, "HARD_IMPACT confidence is the same in both modes");
+        Detector k1;
+        auto ek = run(k1, 10 * fs, { { kickAt, 8.6f, 1000.0f, 10 }, { 8 * fs, 17.0f, 1000.0f, 10 } });
+        CHECK(ek.size() == 2 && ek[0].confidence < 0.45f && ek[1].confidence == 1.0f, "KICK confidence: low just above 8.5 g, 1.0 for a 17 g kick");
     }
 
     // 19. confidence for the new classes: 0 at the soft floor, rising above it, never outside 0..1
@@ -350,15 +357,31 @@ int main()
         CHECK(det.currentThresholdG() > 10.0f && det.eventsWaiting() == 0, "vibrating baseline: threshold well above the soft floor, no TRAP from a 6 g blip");
     }
 
-    // 21. a soft peak right before a kick is the same event (the tallest wins), a soft peak 300 ms earlier is its own event
+    // 22. the double counts seen in the 11/22 field runs: ringing 0.42 to 0.58 s after a real hit must merge, a real
+    //     second hit 1.08 s later must not (gaps measured from the logs: nothing real fell between 0.58 s and 1.08 s)
+    {
+        for (uint32_t gapMs : { 420u, 430u, 560u, 580u })
+        {
+            Detector det(soft);
+            uint32_t gap = gapMs * fs / 1000;
+            auto ev = run(det, 12 * fs, { { kickAt, 6.0f, 780.0f, 10 }, { kickAt + gap, 10.8f, 650.0f, 10 } });
+            CHECK(ev.size() == 1 && fabsf(ev[0].peakAccelG - 10.8f) < 1e-3f, "field double count: two peaks under 0.6 s apart are one event (the taller)");
+        }
+        Detector det2(soft);
+        uint32_t gap2 = 1080 * fs / 1000;
+        auto ev2 = run(det2, 12 * fs, { { kickAt, 13.9f, 690.0f, 10 }, { kickAt + gap2, 7.0f, 380.0f, 10 } });
+        CHECK(ev2.size() == 2, "two hits 1.08 s apart stay two events");
+    }
+
+    // 21. a soft peak right before a kick is the same event (the tallest wins), a soft peak 900 ms earlier (past the refractory period) is its own event
     {
         Detector det(soft);
         auto ev = run(det, 10 * fs, { { kickAt - 20, 3.0f, 100.0f, 5 }, { kickAt, 12.0f, 1200.0f, 10 } });
         CHECK(ev.size() == 1 && ev[0].eventClass == EventClass::kick, "a 3 g bump 90 ms before a kick is absorbed by it");
         Detector det2(soft);
-        uint32_t gap = 300 * fs / 1000;
+        uint32_t gap = 900 * fs / 1000;
         auto ev2 = run(det2, 10 * fs, { { kickAt - gap, 3.0f, 100.0f, 5 }, { kickAt, 12.0f, 1200.0f, 10 } });
-        CHECK(ev2.size() == 2 && ev2[0].eventClass == EventClass::trap && ev2[1].eventClass == EventClass::kick, "300 ms apart: a TRAP, then a KICK, in time order");
+        CHECK(ev2.size() == 2 && ev2[0].eventClass == EventClass::trap && ev2[1].eventClass == EventClass::kick, "900 ms apart: a TRAP, then a KICK, in time order");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

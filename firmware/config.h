@@ -60,15 +60,32 @@ namespace config
     constexpr uint32_t gpsNoFixTimeoutMs = 90000;  // spec 8, WARN_GPS_NO_FIX
     constexpr uint8_t gpsMaxGoodHdopX10 = 20;      // HDOP above 2.0 = degraded, spec 8 [ASSUMPTION]
 
+    // Calibration, spec 5.1. Every number is an [ASSUMPTION] until it has been checked on the bench.
+    constexpr uint32_t calSeconds = 4;              // stand-still window at the start of a session
+    constexpr float calStillAccelMeanTolG = 0.10f;  // mean |a| must be within 1 g +- this
+    constexpr float calStillAccelStdG = 0.10f;      // spread of |a| allowed while "still" at the start (0.05 before 11/23)
+    constexpr float calStillGyroStdDps = 5.0f;      // per-axis gyro spread allowed at the start. Was 0.5, then 1.5 (11/23): 0 of 414 windows
+                                                    // on 11/16 passed 0.5, and the detector's 250/400 dps gates don't need a finer bias
+    constexpr float calRezeroAccelStdG = 0.05f;     // the mid-session re-zero keeps the strict limits (spec 5.1)
+    constexpr float calRezeroGyroStdDps = 0.5f;
+    constexpr float calGyroBiasMaxDps = 5.0f;       // datasheet initial zero-rate tolerance, a bigger bias means a fault or motion
+    constexpr float calGravityTolG = 0.15f;         // |mean accel vector| must be within 1 g +- this
+    constexpr float calRefreshTempDeltaC = 5.0f;    // die temp moved this far since calibration = stale (spec 5.1)
+    constexpr uint32_t calRezeroStillMs = 2000;     // stillness needed before the bias is touched mid-session (spec 5.1)
+    constexpr float calRezeroBlend = 0.25f;         // share of a new still-window estimate blended into the bias
+    constexpr float calRezeroMaxStepDps = 1.0f;     // bigger jump than this in one blend = probably slow rotation, ignored
+
     // Peak detector, spec 5.2/5.3. Tuned on synthetic data only [ASSUMPTION], retune on real kicks.
     constexpr float detKMad = 8.0f;                  // threshold = median + K * 1.4826 * MAD of recent dynamic accel
     constexpr float detMinPeakG = 5.0f;              // floor under the threshold. On synthetic data the adaptive term never beats it
-    constexpr uint32_t detRefractoryMs = 150;        // peaks closer than this: only the highest is kept (0.30 s merged kicks under 0.35 s apart in the synthetic stress test)
-    constexpr float detKickGyroDps = 650.0f;         // gyro peak near the impact needed to call it a KICK
+    constexpr uint32_t detRefractoryMs = 700;        // peaks closer than this: only the tallest is kept. Widened from 150 on 11/23: 11/22 field runs had double counts 0.42 to 0.58 s apart
+    constexpr float detKickGyroDps = 650.0f;         // old rule only (detClassifyPassTrap false): gyro peak near the impact needed to call it a KICK
     // PASS and TRAP. Rough physical guesses [ASSUMPTION], no real pass or trap data exists yet, only the rules are tested
     constexpr bool detClassifyPassTrap = true;       // false = only KICK and HARD_IMPACT, exactly as the Python prototype
-    constexpr float detSoftMinPeakG = 5.0f;          // 5.0 = same as detMinPeakG = TRAP switched off. Lower it (2.5) to see soft contacts; on the synthetic data that alone gave 140 to 230 false PASS/TRAP events per 3 min session at 3.0 to 3.5 g (running strides), still 53 at 4.0 g
+    constexpr float detSoftMinPeakG = 3.5f;          // was 5.0 until 11/23 (spec 5.3). 5.0 = same as detMinPeakG = TRAP switched off. Lower it (2.5) to see soft contacts; on the synthetic data that alone gave 140 to 230 false PASS/TRAP events per 3 min session at 3.0 to 3.5 g (running strides), still 53 at 4.0 g
     constexpr float detPassGyroDps = 250.0f;         // swing at or above this = a pass, below = a trap or a knock
+    constexpr float detKickMinPeakG = 8.5f;          // swing + peak at or above this = KICK, below = PASS. 11/22 field runs: best limit was 7.0 g and 8.8 g per run [ASSUMPTION]
+    constexpr float detKickMinGyroDps = 400.0f;      // slowest swing that still counts as a kick (weakest labeled kick: 380 dps) [ASSUMPTION]
     constexpr uint32_t detGyroBeforeMs = 150;        // gyro window around the impact: the swing comes before ball contact
     constexpr uint32_t detGyroAfterMs = 50;          // must stay <= detRefractoryMs (the detector clamps it)
     constexpr uint32_t detBaselineWindowMs = 5000;   // trailing window for the threshold statistics

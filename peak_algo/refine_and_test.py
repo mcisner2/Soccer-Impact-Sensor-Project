@@ -18,6 +18,7 @@ def run_grid_search(n_sessions=15):
     sessions = [p.generate_session() for _ in range(n_sessions)]
     cals = [p.calibrate(d["acc"], d["gyro"], d["temp"]) for d in sessions]
 
+    orig = (p.K_MAD, p.REFRACTORY_S, p.KICK_GYRO_DPS)  # current prototype defaults
     results = []
     for k in k_mad_opts:
         for r in refractory_opts:
@@ -30,17 +31,17 @@ def run_grid_search(n_sessions=15):
                     precs.append(res["precision"]); recs.append(res["recall"])
                 results.append((k, r, gg, np.mean(precs), np.mean(recs)))
 
-    # restore defaults
-    p.K_MAD, p.REFRACTORY_S, p.KICK_GYRO_DPS = 8.0, 0.30, 500.0
+    # restore whatever the prototype's defaults were before the sweep
+    p.K_MAD, p.REFRACTORY_S, p.KICK_GYRO_DPS = orig
 
     results.sort(key=lambda x: (-x[4], -x[3]))  # sort by recall, then precision
     print(f"{'K_MAD':>6} {'REFRAC':>7} {'GYRO_GATE':>10} {'PREC':>6} {'RECALL':>7}")
     print("Top 5 by recall (precision tiebreak):")
     for k, r, gg, pr, rc in results[:5]:
         print(f"{k:6.1f} {r:7.2f} {gg:10.0f} {pr:6.3f} {rc:7.3f}")
-    print("\nCurrent default (K=8.0, R=0.30, GYRO=500):")
+    print(f"\nCurrent default (K={orig[0]}, R={orig[1]}, GYRO={orig[2]:.0f}):")
     for k, r, gg, pr, rc in results:
-        if k == 8.0 and r == 0.30 and gg == 500:
+        if (k, r, gg) == orig:
             print(f"{k:6.1f} {r:7.2f} {gg:10.0f} {pr:6.3f} {rc:7.3f}")
             break
     return results

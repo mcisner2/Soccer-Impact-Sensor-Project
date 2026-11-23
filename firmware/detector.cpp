@@ -47,6 +47,8 @@ DetectorParams DetectorParams::fromConfig()
     p.classifyPassTrap = config::detClassifyPassTrap;
     p.softMinPeakG = config::detSoftMinPeakG;
     p.passGyroDps = config::detPassGyroDps;
+    p.kickMinPeakG = config::detKickMinPeakG;
+    p.kickMinGyroDps = config::detKickMinGyroDps;
     p.refractoryMs = config::detRefractoryMs;
     p.gyroBeforeMs = config::detGyroBeforeMs;
     p.gyroAfterMs = config::detGyroAfterMs;
@@ -263,7 +265,14 @@ void Detector::resolveCluster(uint32_t lastIdx)
         }
         else if (strong)
         {
-            cls = gyroPeak >= cfg.kickGyroDps ? EventClass::kick : (gyroPeak >= cfg.passGyroDps ? EventClass::pass : EventClass::hardImpact);
+            if (gyroPeak < cfg.passGyroDps)
+            {
+                cls = EventClass::hardImpact;  // hard contact, no swing: a plant, stomp or knock
+            }
+            else
+            {
+                cls = (peakG >= cfg.kickMinPeakG && gyroPeak >= cfg.kickMinGyroDps) ? EventClass::kick : EventClass::pass;
+            }
         }
         else
         {
@@ -282,7 +291,8 @@ void Detector::resolveCluster(uint32_t lastIdx)
         float conf = 0.5f * (peakG / ref - 1.0f);
         if (cls == EventClass::kick)
         {
-            conf += 0.5f * (gyroPeak / cfg.kickGyroDps - 1.0f);
+            // new rule: how far past the kick peak limit. old rule: how far past the kick gyro gate
+            conf += cfg.classifyPassTrap ? 0.5f * (peakG / cfg.kickMinPeakG - 1.0f) : 0.5f * (gyroPeak / cfg.kickGyroDps - 1.0f);
         }
         else if (cls == EventClass::pass)
         {
