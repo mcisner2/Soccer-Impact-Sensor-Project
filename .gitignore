@@ -2,4 +2,4 @@ __pycache__/
 *.pyc
 node_modules/
 .venv/
-*.db
+*.db.DS_Store
