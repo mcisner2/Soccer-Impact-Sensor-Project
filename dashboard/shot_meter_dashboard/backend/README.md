@@ -40,6 +40,7 @@ Going from fake to real is one line in `main.py`.
 python server.py --mock             # fake sensor, already recording: open http://localhost:8765
 python server.py --mock --manual    # fake sensor you drive yourself: press Calibrate, then Start session
 python server.py --real             # the real Group3Sensor
+python server.py --real --raw-log   # ...and save every raw IMU sample to raw_logs/raw_<start time>.txt
 ```
 
 The built front end is picked up from `../frontend/dist`. To work on the front end with hot reload, run

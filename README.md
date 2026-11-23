@@ -27,7 +27,8 @@ It detects kicks, passes, traps and hard impacts and streams them over Bluetooth
    cd dashboard/shot_meter_dashboard/backend
    python3 -m venv .venv && source .venv/bin/activate
    pip install -r requirements.txt
-   python server.py --real            # add --live-test for the event log at /live
+   python server.py --real            # add --live-test for the event log at /live,
+                                      # --raw-log to save every raw IMU sample to backend/raw_logs/
    ```
    Allow Bluetooth for your terminal app when macOS asks. Open http://localhost:8765, press **Calibrate**
    with the sensor completely still (4 s), then **Start session**. Events arrive about 0.7 s after each touch.

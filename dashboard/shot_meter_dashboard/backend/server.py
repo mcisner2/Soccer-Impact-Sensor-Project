@@ -6,6 +6,7 @@
   python server.py --mock --static ../frontend/dist   # serve the built front end (found automatically if it is next door)
   python server.py --mock --no-save       # do not keep sessions on disk
   python server.py --real --live-test     # live-test mode: a full live event log at /live, with marking
+  python server.py --real --raw-log       # also save every raw IMU sample to raw_logs/raw_<start time>.txt
 
 Then open http://localhost:8765 . The front end only ever talks to this server; it never sees
 Bluetooth, bytes or packets. The server listens on localhost only unless you pass --host 0.0.0.0
@@ -16,6 +17,9 @@ to this file, or --db PATH). The front end can list them and discard one; see bl
 
 Live-test mode (--live-test) serves live_test.html at /live: every event with its times, a button to
 mark an event as wrongly flagged, and a CSV download. The marks are saved with the session on Stop.
+
+Raw logging (--raw-log [FOLDER]): Start session also turns the sensor's raw stream on and Stop turns it off;
+every raw sample is appended to a text file, one per session. See ble_central/raw_logger.py for the columns.
 """
 from __future__ import annotations
 
@@ -31,6 +35,7 @@ from aiohttp import WSMsgType, web
 from ble_central import BleakBLEManager, DashboardViewModel, MockBLEManager, NotConnectedError
 from ble_central.dashboard_state import build_snapshot
 from ble_central.live_events import EventLabels, build_live_events
+from ble_central.raw_logger import RawTextLogger
 from ble_central.session_db import SessionDatabase
 
 BLE_KEY = web.AppKey("ble")
@@ -38,6 +43,7 @@ VM_KEY = web.AppKey("vm", DashboardViewModel)
 ARCHIVE_KEY = web.AppKey("archive", SessionDatabase)
 LIVE_KEY = web.AppKey("live_test", bool)
 LABELS_KEY = web.AppKey("labels", EventLabels)
+RAW_LOG_KEY = web.AppKey("raw_log", RawTextLogger)
 
 PUSH_INTERVAL_S = 0.2
 STATE_READY, STATE_STOPPED = "READY", "STOPPED"
@@ -68,7 +74,8 @@ def _save_finished_session(vm: DashboardViewModel, archive: Optional[SessionData
 
 async def run_command(vm: DashboardViewModel, name: str, archive: Optional[SessionDatabase] = None,
                       arg: Any = None, live_test: bool = False,
-                      labels: Optional[EventLabels] = None) -> Optional[str]:
+                      labels: Optional[EventLabels] = None,
+                      raw_log: Optional[RawTextLogger] = None) -> Optional[str]:
     """Execute one front-end command. Returns a message for the user (an error or a short
     confirmation), or None."""
     try:
@@ -87,8 +94,12 @@ async def run_command(vm: DashboardViewModel, name: str, archive: Optional[Sessi
             if state in (STATE_READY, STATE_STOPPED):
                 vm.new_session()
             await vm.start_session()
+            if raw_log is not None:
+                await vm.set_raw_stream(True)  # raw samples go to the text file while recording
         elif name == "stop_session":
             try:
+                if raw_log is not None and vm.raw_stream_on:
+                    await vm.set_raw_stream(False)
                 await vm.stop_session()
             except NotConnectedError:
                 # The sensor is gone, but whatever was recorded so far is still worth keeping.
@@ -123,6 +134,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     archive: Optional[SessionDatabase] = request.app.get(ARCHIVE_KEY)
     live_test: bool = bool(request.app.get(LIVE_KEY, False))
     labels: Optional[EventLabels] = request.app.get(LABELS_KEY)
+    raw_log: Optional[RawTextLogger] = request.app.get(RAW_LOG_KEY)
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
 
@@ -165,7 +177,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
             if cmd not in COMMANDS:
                 await ws.send_json({"type": "notice", "message": f"Unknown command: {cmd!r}"})
                 continue
-            message = await run_command(vm, cmd, archive, arg, live_test, labels)
+            message = await run_command(vm, cmd, archive, arg, live_test, labels, raw_log)
             if message:
                 await ws.send_json({"type": "notice", "message": message})
     finally:
@@ -174,10 +186,14 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
 
 
 def make_app(ble, static_dir: Optional[Path] = None, auto_connect: bool = True,
-             archive: Optional[SessionDatabase] = None, live_test: bool = False) -> web.Application:
+             archive: Optional[SessionDatabase] = None, live_test: bool = False,
+             raw_log_dir: Optional[Path] = None) -> web.Application:
     app = web.Application()
     app[BLE_KEY] = ble
-    app[VM_KEY] = DashboardViewModel(ble)
+    vm = app[VM_KEY] = DashboardViewModel(ble)
+    if raw_log_dir is not None:
+        raw_log = app[RAW_LOG_KEY] = RawTextLogger(raw_log_dir)
+        vm.subscribe(lambda: raw_log.update(vm.session))
     if archive is not None:
         app[ARCHIVE_KEY] = archive
     app[LIVE_KEY] = live_test
@@ -216,6 +232,8 @@ def make_app(ble, static_dir: Optional[Path] = None, auto_connect: bool = True,
 
     async def on_cleanup(a: web.Application) -> None:
         await a[VM_KEY].disconnect_from_sensor()
+        if RAW_LOG_KEY in a:
+            a[RAW_LOG_KEY].close()
 
     app.on_startup.append(on_startup)
     app.on_cleanup.append(on_cleanup)
@@ -237,6 +255,8 @@ def main() -> None:
     ap.add_argument("--no-save", action="store_true", help="do not save sessions to disk")
     ap.add_argument("--live-test", action="store_true",
                     help="live-test mode: serve the live event log at /live, with marking of wrongly flagged events")
+    ap.add_argument("--raw-log", type=Path, nargs="?", const=Path("raw_logs"), default=None, metavar="FOLDER",
+                    help="save every raw IMU sample to a text file per session (default folder: raw_logs next to this file)")
     args = ap.parse_args()
 
     here = Path(__file__).resolve().parent
@@ -251,11 +271,16 @@ def main() -> None:
     db_path = args.db or here / "sessions.db"
     archive = None if args.no_save else SessionDatabase(db_path)
 
-    app = make_app(ble, static, archive=archive, live_test=args.live_test)
+    raw_log_dir = None
+    if args.raw_log is not None:
+        raw_log_dir = args.raw_log if args.raw_log.is_absolute() else here / args.raw_log
+    app = make_app(ble, static, archive=archive, live_test=args.live_test, raw_log_dir=raw_log_dir)
     shown_host = 'localhost' if args.host == '127.0.0.1' else args.host
     print(f"Dashboard: http://{shown_host}:{args.port}"
           f"   (sensor: {'MOCK' if args.mock else 'REAL'}; front end: {static or 'not found - run the Vite dev server'})")
     print(f"Saved sessions: {'OFF' if archive is None else db_path}")
+    if raw_log_dir is not None:
+        print(f"Raw IMU log folder: {raw_log_dir}")
     if args.live_test:
         print(f"Live test page: http://{shown_host}:{args.port}/live")
     web.run_app(app, host=args.host, port=args.port, print=None)
