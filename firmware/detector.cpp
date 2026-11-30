@@ -50,6 +50,8 @@ DetectorParams DetectorParams::fromConfig()
     p.kickMinPeakG = config::detKickMinPeakG;
     p.kickMinGyroDps = config::detKickMinGyroDps;
     p.useImpactAngle = config::detUseImpactAngle;
+    p.keepTraps = config::detKeepTraps;
+    p.trapKeepMinGapMs = config::detTrapKeepMinGapMs;
     p.kickMaxAngleDeg = config::detKickMaxAngleDeg;
     p.angleForwardAxis = config::detAngleForwardAxis;
     p.angleSideAxis = config::detAngleSideAxis;
@@ -75,6 +77,7 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     angleGravityFromSamples = cfg.angleGravityFromMs * cfg.sampleRateHz / 1000;
     angleGravityToSamples = cfg.angleGravityToMs * cfg.sampleRateHz / 1000;
     angleImpactHalfSamples = cfg.angleImpactHalfMs * cfg.sampleRateHz / 1000;
+    trapKeepMinGapSamples = cfg.trapKeepMinGapMs * cfg.sampleRateHz / 1000;
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
     floorG = cfg.classifyPassTrap && cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
@@ -207,8 +210,20 @@ void Detector::resolveCluster(uint32_t lastIdx)
         return;
     }
 
+    uint32_t oldestKept = lastIdx >= historySamples ? lastIdx - (uint32_t)historySamples + 1 : 0;
+
+    // gyro around each peak, and which peaks would be a TRAP (soft, no swing)
+    float gyroPeaks[maxClusterPeaks];
+    bool trapLike[maxClusterPeaks];
+    for (size_t i = 0; i < clusterCount; i++)
+    {
+        gyroPeaks[i] = gyroPeakAround(cluster[i].index, oldestKept, lastIdx);
+        trapLike[i] = cfg.classifyPassTrap && cfg.keepTraps && cluster[i].height < cfg.minPeakG && gyroPeaks[i] < cfg.passGyroDps;
+    }
+
     // scipy's rule: go through the peaks from the tallest down, and each one still standing removes
-    // every peak closer than `distance` samples
+    // every peak closer than `distance` samples. Exception (keepTraps): a non-trap peak does not remove a trap-like
+    // peak that is at least trapKeepMinGapSamples away from it.
     size_t order[maxClusterPeaks];
     bool keep[maxClusterPeaks];
     for (size_t i = 0; i < clusterCount; i++)
@@ -227,23 +242,29 @@ void Detector::resolveCluster(uint32_t lastIdx)
         }
         order[j] = value;
     }
+    bool decided[maxClusterPeaks] = {};  // already visited (taller): a kept trap must not remove the peak that spared it
     for (size_t r = clusterCount; r-- > 0;)
     {
         size_t j = order[r];
+        decided[j] = true;
         if (!keep[j])
         {
             continue;
         }
         for (size_t k = 0; k < clusterCount; k++)
         {
-            if (k == j)
+            if (k == j || decided[k])
             {
                 continue;
             }
             uint32_t gap = cluster[j].index > cluster[k].index ? cluster[j].index - cluster[k].index : cluster[k].index - cluster[j].index;
             if (gap < refractorySamples)
             {
-                keep[k] = false;
+                bool protectedTrap = trapLike[k] && !trapLike[j] && gap >= trapKeepMinGapSamples;
+                if (!protectedTrap)
+                {
+                    keep[k] = false;
+                }
             }
         }
     }
@@ -256,19 +277,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
         }
 
         const Peak& peak = cluster[i];
-
-        // largest |gyro| from gyroBefore samples before to gyroAfter samples after the impact, clipped to what exists
-        uint32_t first = peak.index > gyroBeforeSamples ? peak.index - gyroBeforeSamples : 0;
-        uint32_t oldestKept = lastIdx >= historySamples ? lastIdx - (uint32_t)historySamples + 1 : 0;
-        if (first < oldestKept) first = oldestKept;
-        uint32_t last = peak.index + gyroAfterSamples;
-        if (last > lastIdx) last = lastIdx;
-
-        float gyroPeak = 0.0f;
-        for (uint32_t j = first; j <= last; j++)
-        {
-            gyroPeak = fmaxf(gyroPeak, gyroMag[j % historySamples]);
-        }
+        float gyroPeak = gyroPeaks[i];
 
         DetectedEvent e;
         float angle = -1.0f;
@@ -391,6 +400,22 @@ void Detector::feed(const ImuSample& s)
             resolveCluster(idx);
         }
     }
+}
+
+// largest |gyro| from gyroBefore samples before to gyroAfter samples after the impact, clipped to what exists
+float Detector::gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const
+{
+    uint32_t first = peakIndex > gyroBeforeSamples ? peakIndex - gyroBeforeSamples : 0;
+    if (first < oldestKept) first = oldestKept;
+    uint32_t last = peakIndex + gyroAfterSamples;
+    if (last > lastIdx) last = lastIdx;
+
+    float gyroPeak = 0.0f;
+    for (uint32_t j = first; j <= last; j++)
+    {
+        gyroPeak = fmaxf(gyroPeak, gyroMag[j % historySamples]);
+    }
+    return gyroPeak;
 }
 
 // Direction of the impact: mean accel around the peak minus the mean accel shortly before it (gravity plus the slow

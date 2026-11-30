@@ -86,6 +86,12 @@ namespace config
     constexpr float detPassGyroDps = 250.0f;         // swing at or above this = a pass, below = a trap or a knock
     constexpr float detKickMinPeakG = 8.5f;          // swing + peak at or above this = KICK, below = PASS. 11/22 field runs: best limit was 7.0 g and 8.8 g per run [ASSUMPTION]
     constexpr float detKickMinGyroDps = 400.0f;      // slowest swing that still counts as a kick (weakest labeled kick: 380 dps) [ASSUMPTION]
+    // Keep traps (11/29): in the 11/29 sessions all 3 traps came 0.74 to 0.86 s after a kick (the ball coming back) and the
+    // refractory period merged them into the kick. A soft, swing-less peak (under detMinPeakG and under detPassGyroDps, i.e.
+    // what would be a TRAP) is no longer removed by a stronger neighbour that is at least detTrapKeepMinGapMs away. Plants
+    // after a kick still merge: in the 11/29 data they had a swing (289 and 291 dps). [ASSUMPTION] 3 traps, 2 plants.
+    constexpr bool detKeepTraps = true;              // false = the refractory period removes every smaller neighbour, as before
+    constexpr uint32_t detTrapKeepMinGapMs = 600;    // closer than this a trap-like bump still merges (pre-contact bumps, ringing)
     // Impact direction (11/29): a laces kick hits the shin head-on (accel along the board's z axis), an inside-foot pass
     // hits it from the side (x). Angle = atan2(|side|, |forward|) of the impact accel with gravity removed. 11/29 live test,
     // one player, in-sample: kicks 1.6 to 25.2 deg, passes over 8.5 g 29.1 to 55.2 deg; rule went from 23/36 to 36/36 correct.

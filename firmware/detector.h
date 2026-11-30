@@ -11,6 +11,8 @@
 // Peak acceleration decides kick vs pass, the gyro only says whether there was a swing at all.
 // With useImpactAngle on, a KICK also needs the impact to hit the shin head-on: the angle between the impact acceleration
 // (gravity removed) and the forward axis must be under kickMaxAngleDeg, otherwise it is a PASS (inside-foot contact).
+// With keepTraps on, the refractory period does not remove a peak that would be a TRAP (under minPeakG, gyro under
+// passGyroDps) when the stronger peak is at least trapKeepMinGapMs away: a trap right after a kick stays its own event.
 // With classifyPassTrap off it is the original rule: g >= kickGyroDps = KICK, otherwise HARD_IMPACT, floor 5 g.
 //
 // How it differs from the Python on purpose:
@@ -57,6 +59,8 @@ struct DetectorParams
     float kickMinPeakG;      // classifyPassTrap on: a swing with a peak at or above this is a KICK
     float kickMinGyroDps;    // classifyPassTrap on: and the swing must be at least this fast
     bool useImpactAngle;     // classifyPassTrap on: and the impact angle must be under kickMaxAngleDeg
+    bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
+    uint32_t trapKeepMinGapMs;
     float kickMaxAngleDeg;
     uint8_t angleForwardAxis, angleSideAxis;  // 0 = x, 1 = y, 2 = z
     uint32_t angleGravityFromMs, angleGravityToMs, angleImpactHalfMs;
@@ -105,11 +109,12 @@ class Detector
         void resolveCluster(uint32_t lastIdx);
         void pushEvent(const DetectedEvent& e);
         float impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
+        float gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
 
         DetectorParams cfg;
         float floorG;  // lowest threshold the detector will use
         uint32_t refractorySamples, gyroBeforeSamples, gyroAfterSamples, windowSamples, hopSamples;
-        uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples;
+        uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples, trapKeepMinGapSamples;
 
         uint32_t count = 0;  // samples fed since reset(), index of the next sample
 

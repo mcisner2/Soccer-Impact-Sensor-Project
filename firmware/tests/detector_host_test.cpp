@@ -450,6 +450,35 @@ int main()
               "first 0.27 s of a session: no angle yet, falls back to the peak rule");
     }
 
+    // 24. keep traps (config::detKeepTraps): a trap 0.8 s after a kick (11/29: the ball coming back) stays its own event,
+    //     a plant with a swing still merges, a bump closer than detTrapKeepMinGapMs still merges, and switching it off merges
+    {
+        DetectorParams keepOn = DetectorParams::fromConfig();
+        keepOn.keepTraps = true;
+        keepOn.trapKeepMinGapMs = 600;
+        DetectorParams keepOff = keepOn;
+        keepOff.keepTraps = false;
+        uint32_t gap800 = 800 * fs / 1000, gap500 = 500 * fs / 1000;
+
+        Detector d1(keepOn);
+        auto ev1 = run(d1, 12 * fs, { { kickAt, 12.0f, 900.0f, 10 }, { kickAt + gap800, 4.0f, 180.0f, 5 } });
+        CHECK(ev1.size() == 2 && ev1[0].eventClass == EventClass::kick && ev1[1].eventClass == EventClass::trap,
+              "trap 0.8 s after a kick: KICK, then TRAP");
+        Detector d2(keepOn);
+        auto ev2 = run(d2, 12 * fs, { { kickAt, 12.0f, 900.0f, 10 }, { kickAt + gap800, 5.85f, 291.0f, 5 } });
+        CHECK(ev2.size() == 1 && ev2[0].eventClass == EventClass::kick, "plant with a swing 0.8 s after a kick still merges");
+        Detector d3(keepOn);
+        auto ev3 = run(d3, 12 * fs, { { kickAt, 12.0f, 900.0f, 10 }, { kickAt + gap500, 4.0f, 180.0f, 5 } });
+        CHECK(ev3.size() == 1 && ev3[0].eventClass == EventClass::kick, "trap-like bump 0.5 s after a kick (under 600 ms) still merges");
+        Detector d4(keepOff);
+        auto ev4 = run(d4, 12 * fs, { { kickAt, 12.0f, 900.0f, 10 }, { kickAt + gap800, 4.0f, 180.0f, 5 } });
+        CHECK(ev4.size() == 1 && ev4[0].eventClass == EventClass::kick, "switch off: the trap merges into the kick");
+        Detector d5(keepOn);
+        auto ev5 = run(d5, 12 * fs, { { kickAt, 4.2f, 150.0f, 5 }, { kickAt + gap800, 4.0f, 180.0f, 5 } });
+        CHECK(ev5.size() == 1 && ev5[0].eventClass == EventClass::trap && fabsf(ev5[0].peakAccelG - 4.2f) < 1e-3f,
+              "two trap-like bumps 0.8 s apart: one TRAP (the taller), traps still merge with each other");
+    }
+
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }
