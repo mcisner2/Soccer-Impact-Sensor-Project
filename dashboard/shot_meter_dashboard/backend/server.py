@@ -5,7 +5,7 @@
   python server.py --real                 # real Group3Sensor over Bluetooth
   python server.py --mock --static ../frontend/dist   # serve the built front end (found automatically if it is next door)
   python server.py --mock --no-save       # do not keep sessions on disk
-  python server.py --real --live-test     # live-test mode: a full live event log at /live, with marking
+  python server.py --real --live-test     # live-test mode: the live page at /live (see below)
 
 Then open http://localhost:8765 . The front end only ever talks to this server; it never sees
 Bluetooth, bytes or packets. The server listens on localhost only unless you pass --host 0.0.0.0
@@ -14,8 +14,10 @@ Bluetooth, bytes or packets. The server listens on localhost only unless you pas
 Sessions are saved automatically when the player presses Stop, to a SQLite file (sessions.db next
 to this file, or --db PATH). The front end can list them and discard one; see ble_central/session_db.py.
 
-Live-test mode (--live-test) serves live_test.html at /live: every event with its times, a button to
-mark an event as wrongly flagged, and a CSV download. The marks are saved with the session on Stop.
+Live-test mode (--live-test) serves live_test.html at /live: one stream with the raw readings, the
+detected events (highlighted) and the events you mark by hand, with comments, a session note and an
+accuracy figure from the marks. The raw IMU stream is switched on when a session starts and off when it
+stops. Everything is saved with the session on Stop.
 """
 from __future__ import annotations
 
@@ -23,14 +25,14 @@ import argparse
 import asyncio
 import json
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
 
 from aiohttp import WSMsgType, web
 
 from ble_central import BleakBLEManager, DashboardViewModel, MockBLEManager, NotConnectedError
 from ble_central.dashboard_state import build_snapshot
-from ble_central.live_events import EventLabels, build_live_events
+from ble_central.live_events import DEFAULT_RAW_WINDOW_S, RAW_WINDOWS_S, EventLabels, build_live_stream
 from ble_central.session_db import SessionDatabase
 
 BLE_KEY = web.AppKey("ble")
@@ -42,9 +44,12 @@ LABELS_KEY = web.AppKey("labels", EventLabels)
 PUSH_INTERVAL_S = 0.2
 STATE_READY, STATE_STOPPED = "READY", "STOPPED"
 
+# commands that only work in live-test mode
+LABEL_COMMANDS = {"flag_event", "unflag_event", "mark_event", "unmark_event", "set_comment", "set_reviewed"}
+
 # command name sent by the front end -> what to do
 COMMANDS = {"connect", "disconnect", "calibrate", "recalibrate", "start_session", "stop_session", "new_session",
-            "discard_session", "flag_event", "unflag_event"}
+            "discard_session"} | LABEL_COMMANDS
 
 
 def _origin_allowed(request: web.Request) -> bool:
@@ -56,19 +61,57 @@ def _origin_allowed(request: web.Request) -> bool:
     return host in ("localhost", "127.0.0.1", "::1") or origin.split("//", 1)[-1] == request.host
 
 
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
 def _save_finished_session(vm: DashboardViewModel, archive: Optional[SessionDatabase],
                            live_test: bool = False, labels: Optional[EventLabels] = None) -> Optional[str]:
     """Save the current session if it has data and was not saved yet. Returns a message for the user."""
     if archive is None:
         return None
-    wrong = set(labels.wrong_set(vm.session)) if labels is not None else None
-    saved_id = archive.save_once(vm.session, build_snapshot(vm), live_test=live_test, wrong_events=wrong)
+    snapshot = labels.snapshot(vm.session) if labels is not None else None
+    saved_id = archive.save_once(vm.session, build_snapshot(vm), live_test=live_test, labels=snapshot)
     return "Session saved" if saved_id is not None else None
 
 
+async def _set_raw_stream(vm: DashboardViewModel, live_test: bool, enabled: bool) -> None:
+    """Live-test mode records the raw IMU stream for the length of a session."""
+    if not live_test:
+        return
+    try:
+        await vm.set_raw_stream(enabled)
+    except NotConnectedError:
+        pass
+
+
+def _label_command(vm: DashboardViewModel, name: str, labels: EventLabels, arg: Any,
+                   payload: Dict[str, Any]) -> Optional[str]:
+    """Live-test mode: mark events wrong, mark missed events by hand, comment, and review."""
+    session = vm.session
+    if name in ("flag_event", "unflag_event"):
+        if not _is_int(arg):
+            return "Pick an event to mark"
+        if not labels.set_wrong(session, arg, name == "flag_event"):
+            return "That event is no longer in this session"
+        return None
+    if name == "mark_event":
+        return labels.add_mark(session, payload.get("t_ms"), payload.get("cls"))
+    if name == "unmark_event":
+        if not _is_int(arg):
+            return "Pick a mark to remove"
+        return None if labels.remove_mark(session, arg) else "That mark is already gone"
+    if name == "set_comment":
+        return labels.set_comment(session, payload.get("target"), arg, payload.get("text"))
+    if name == "set_reviewed":
+        labels.set_reviewed(session, bool(payload.get("reviewed")))
+        return None
+    return None
+
+
 async def run_command(vm: DashboardViewModel, name: str, archive: Optional[SessionDatabase] = None,
-                      arg: Any = None, live_test: bool = False,
-                      labels: Optional[EventLabels] = None) -> Optional[str]:
+                      arg: Any = None, live_test: bool = False, labels: Optional[EventLabels] = None,
+                      payload: Optional[Dict[str, Any]] = None) -> Optional[str]:
     """Execute one front-end command. Returns a message for the user (an error or a short
     confirmation), or None."""
     try:
@@ -87,9 +130,11 @@ async def run_command(vm: DashboardViewModel, name: str, archive: Optional[Sessi
             if state in (STATE_READY, STATE_STOPPED):
                 vm.new_session()
             await vm.start_session()
+            await _set_raw_stream(vm, live_test, True)
         elif name == "stop_session":
             try:
                 await vm.stop_session()
+                await _set_raw_stream(vm, live_test, False)
             except NotConnectedError:
                 # The sensor is gone, but whatever was recorded so far is still worth keeping.
                 return _save_finished_session(vm, archive, live_test, labels) or "Not connected to the sensor yet"
@@ -103,14 +148,11 @@ async def run_command(vm: DashboardViewModel, name: str, archive: Optional[Sessi
             if isinstance(arg, bool) or not isinstance(arg, int):
                 return "Pick a saved session to discard"
             return "Session discarded" if archive.delete_session(arg) else "That session was already gone"
-        elif name in ("flag_event", "unflag_event"):
-            # Live-test mode only: mark an event of the current session as wrongly flagged (or undo it).
+        elif name in LABEL_COMMANDS:
+            # Live-test mode only.
             if not live_test or labels is None:
                 return "Start the server with --live-test to mark events"
-            if isinstance(arg, bool) or not isinstance(arg, int):
-                return "Pick an event to mark"
-            if not labels.set_wrong(vm.session, arg, name == "flag_event"):
-                return "That event is no longer in this session"
+            return _label_command(vm, name, labels, arg, payload or {})
     except NotConnectedError:
         return "Not connected to the sensor yet"
     return None
@@ -123,6 +165,7 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
     archive: Optional[SessionDatabase] = request.app.get(ARCHIVE_KEY)
     live_test: bool = bool(request.app.get(LIVE_KEY, False))
     labels: Optional[EventLabels] = request.app.get(LABELS_KEY)
+    view = {"raw_window_s": DEFAULT_RAW_WINDOW_S}   # how much recent raw data this page asked for
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
 
@@ -140,14 +183,16 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 await ws.send_str(json.dumps({"type": "sessions", "data": archive.list_sessions()},
                                              separators=(",", ":")))
                 last_sessions_version = archive.version
-            # Live-test mode: the full event log, sent again only when an event arrives or a mark changes.
+            # Live-test mode: the whole stream, sent again only when something in it changed.
             if live_test and labels is not None:
                 session = vm.session
-                wrong = labels.wrong_set(session)
-                live_key = (id(session), len(session.events), frozenset(wrong))
+                labels.state_for(session)   # tie the labels to this session before reading their version
+                live_key = (id(session), len(session.events), len(session.raw_batches),
+                            labels.version, view["raw_window_s"])
                 if live_key != last_live_key:
-                    await ws.send_str(json.dumps({"type": "live_events", "data": build_live_events(session, wrong)},
-                                                 separators=(",", ":")))
+                    await ws.send_str(json.dumps(
+                        {"type": "live_stream", "data": build_live_stream(session, labels, view["raw_window_s"])},
+                        separators=(",", ":")))
                     last_live_key = live_key
             await asyncio.sleep(PUSH_INTERVAL_S)
 
@@ -161,11 +206,16 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 cmd = data.get("cmd")
                 arg = data.get("id")
             except (ValueError, AttributeError):
-                cmd, arg = None, None
+                data, cmd, arg = {}, None, None
+            if cmd == "set_raw_window":
+                # a view setting for this page only, not a command for the sensor
+                if data.get("seconds") in RAW_WINDOWS_S:
+                    view["raw_window_s"] = data["seconds"]
+                continue
             if cmd not in COMMANDS:
                 await ws.send_json({"type": "notice", "message": f"Unknown command: {cmd!r}"})
                 continue
-            message = await run_command(vm, cmd, archive, arg, live_test, labels)
+            message = await run_command(vm, cmd, archive, arg, live_test, labels, data)
             if message:
                 await ws.send_json({"type": "notice", "message": message})
     finally:
@@ -236,7 +286,7 @@ def main() -> None:
     ap.add_argument("--db", type=Path, default=None, help="file to keep saved sessions in (default: sessions.db next to this file)")
     ap.add_argument("--no-save", action="store_true", help="do not save sessions to disk")
     ap.add_argument("--live-test", action="store_true",
-                    help="live-test mode: serve the live event log at /live, with marking of wrongly flagged events")
+                    help="live-test mode: the live page at /live with raw data, marking, comments and accuracy")
     args = ap.parse_args()
 
     here = Path(__file__).resolve().parent

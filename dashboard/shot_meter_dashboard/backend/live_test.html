@@ -7,23 +7,35 @@
 <style>
   :root { color-scheme: dark; }
   body { margin: 0; font-family: system-ui, "Segoe UI", Arial, sans-serif; background: #12171c; color: #e6ebf0; }
-  header { display: flex; flex-wrap: wrap; gap: 12px 24px; align-items: center; padding: 12px 16px;
+  header { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; padding: 12px 16px;
            background: #1b232b; border-bottom: 1px solid #2b3641; }
   h1 { font-size: 18px; margin: 0; }
   .stat { font-size: 14px; color: #aab6c2; }
   .stat b { color: #e6ebf0; font-variant-numeric: tabular-nums; }
-  .controls { display: flex; flex-wrap: wrap; gap: 8px; padding: 10px 16px; }
+  .controls, .options { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; padding: 10px 16px; }
+  .options { font-size: 14px; color: #aab6c2; padding-top: 0; }
   button { background: #2b6cb0; color: #fff; border: 0; border-radius: 6px; padding: 7px 12px; font-size: 14px; cursor: pointer; }
   button.secondary { background: #34414e; }
   button.danger { background: #b04a2b; }
+  button.small { padding: 3px 9px; font-size: 13px; }
   button:hover { filter: brightness(1.15); }
+  select, input[type=text], textarea { background: #1b232b; color: #e6ebf0; border: 1px solid #2b3641; border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 14px; }
+  textarea { width: 100%; box-sizing: border-box; resize: vertical; }
+  .panel { margin: 0 16px 8px; padding: 10px 12px; background: #1b232b; border: 1px solid #2b3641; border-radius: 8px; font-size: 14px; }
+  .panel .row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; margin-bottom: 8px; }
   #notice { display: none; margin: 0 16px 8px; padding: 8px 12px; border-radius: 6px; background: #3b3320; color: #f2d98a; font-size: 14px; }
-  .filters { display: flex; flex-wrap: wrap; gap: 16px; align-items: center; padding: 0 16px 8px; font-size: 14px; color: #aab6c2; }
-  select { background: #1b232b; color: #e6ebf0; border: 1px solid #2b3641; border-radius: 6px; padding: 4px 8px; }
+  #frozen { display: none; margin: 0 16px 8px; padding: 6px 12px; border-radius: 6px; background: #1d2f45; color: #9cc3ee; font-size: 13px; }
   .wrap { overflow-x: auto; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
-  th, td { text-align: left; padding: 6px 12px; border-bottom: 1px solid #222c35; white-space: nowrap; }
-  th { position: sticky; top: 0; background: #1b232b; color: #aab6c2; font-weight: 600; }
+  th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid #222c35; white-space: nowrap; }
+  th { position: sticky; top: 0; background: #1b232b; color: #aab6c2; font-weight: 600; z-index: 1; }
+  td.comment { min-width: 260px; }
+  td.comment input { width: 100%; box-sizing: border-box; }
+  tr.raw td { color: #6f7c89; }
+  tr.event td { background: #15263a; color: #e6ebf0; }
+  tr.event td:first-child { border-left: 4px solid #3b82c4; }
+  tr.mark td { background: #12302c; color: #c6f1e8; }
+  tr.mark td:first-child { border-left: 4px solid #26a69a; }
   tr.wrong td { background: #3a2a1a; color: #f0b27a; }
   tr.wrong td.name { text-decoration: line-through; }
   #empty { padding: 24px 16px; color: #7f8c99; }
@@ -36,8 +48,6 @@
   <span class="stat">Sensor: <b id="conn">--</b></span>
   <span class="stat">State: <b id="device">--</b></span>
   <span class="stat">Session time: <b id="timer">0:00.000</b></span>
-  <span class="stat">Events: <b id="count">0</b></span>
-  <span class="stat">Marked wrong: <b id="flagged">0</b></span>
 </header>
 
 <div class="controls">
@@ -45,32 +55,62 @@
   <button data-cmd="calibrate">Calibrate</button>
   <button data-cmd="start_session">Start session</button>
   <button class="danger" data-cmd="stop_session">Stop and save</button>
+  <button class="secondary" id="pause">Pause</button>
   <button class="secondary" id="csv">Download CSV</button>
 </div>
 
 <div id="notice"></div>
 
-<div class="filters">
+<div class="panel">
+  <div class="row">
+    <span>Detected: <b id="nDetected">0</b></span>
+    <span>Marked wrong: <b id="nWrong">0</b></span>
+    <span>Missed (marked by hand): <b id="nMissed">0</b></span>
+    <span>Accuracy: <b id="accuracy">--</b></span>
+    <label><input type="checkbox" id="reviewed"> Session reviewed (counts every unmarked event as correct)</label>
+  </div>
+  <textarea id="note" rows="2" maxlength="2000" placeholder="Session note: conditions, what you were doing, anything that could affect the data"></textarea>
+</div>
+
+<div class="options">
+  <label>Marking as
+    <select id="markClass">
+      <option value="1">Kick</option>
+      <option value="2">Hard impact</option>
+      <option value="3">Pass</option>
+      <option value="4">Trap</option>
+    </select>
+  </label>
+  <label>Raw data shown
+    <select id="window">
+      <option value="30">last 30 s</option>
+      <option value="120">last 2 min</option>
+      <option value="300">last 5 min</option>
+    </select>
+  </label>
   <label>Order
     <select id="sort">
       <option value="newest">Newest first</option>
       <option value="oldest">Oldest first</option>
     </select>
   </label>
-  <label><input type="checkbox" id="onlyFlagged"> Only events marked wrong</label>
+  <label><input type="checkbox" id="showRaw" checked> Show raw rows</label>
+  <label><input type="checkbox" id="onlyMarked"> Only marked rows (wrong events and missed events)</label>
 </div>
 
-<div class="wrap">
+<div id="frozen"></div>
+
+<div class="wrap" id="wrap">
   <table>
     <thead>
       <tr>
-        <th>#</th><th>Clock time</th><th>Session time</th><th>Class</th>
-        <th>Peak g</th><th>Peak dps</th><th>Confidence</th><th>Mark</th>
+        <th>Session time</th><th>Clock time</th><th>What</th><th>Peak g</th>
+        <th>Peak dps</th><th>Conf.</th><th>Comment</th><th>Mark</th>
       </tr>
     </thead>
     <tbody id="body"></tbody>
   </table>
-  <div id="empty">No events yet. Calibrate, then start a session.</div>
+  <div id="empty">Nothing yet. Calibrate, then start a session.</div>
 </div>
 
 <script>
@@ -79,18 +119,32 @@
     conn: document.getElementById("conn"),
     device: document.getElementById("device"),
     timer: document.getElementById("timer"),
-    count: document.getElementById("count"),
-    flagged: document.getElementById("flagged"),
     notice: document.getElementById("notice"),
+    frozen: document.getElementById("frozen"),
+    pause: document.getElementById("pause"),
+    nDetected: document.getElementById("nDetected"),
+    nWrong: document.getElementById("nWrong"),
+    nMissed: document.getElementById("nMissed"),
+    accuracy: document.getElementById("accuracy"),
+    reviewed: document.getElementById("reviewed"),
+    note: document.getElementById("note"),
+    markClass: document.getElementById("markClass"),
+    window: document.getElementById("window"),
     sort: document.getElementById("sort"),
-    onlyFlagged: document.getElementById("onlyFlagged"),
+    showRaw: document.getElementById("showRaw"),
+    onlyMarked: document.getElementById("onlyMarked"),
+    wrap: document.getElementById("wrap"),
     body: document.getElementById("body"),
     empty: document.getElementById("empty"),
   };
 
   let ws = null;
   let snap = null;
-  let events = [];
+  let stream = { events: [], marks: [], raw: [], session: null };
+  let paused = false;    // the Pause button
+  let editing = false;   // a comment box has focus
+  let hovering = false;  // the pointer is over the table
+  let pending = false;   // new data arrived while the table was frozen
   let noticeTimer = null;
 
   function pad(n, width) { return String(n).padStart(width, "0"); }
@@ -109,6 +163,8 @@
     return parts.length > 1 ? parts[1] : String(iso);
   }
 
+  function fmtPct(v) { return v === null || v === undefined ? "--" : Math.round(v * 100) + "%"; }
+
   function showNotice(text) {
     els.notice.textContent = text;
     els.notice.style.display = "block";
@@ -124,58 +180,149 @@
     }
   }
 
-  function renderStatus() {
-    if (!snap) return;
-    els.conn.textContent = snap.connection.message;
-    els.device.textContent = snap.device.state || "--";
-    els.timer.textContent = fmtSession(snap.session.duration_s * 1000);
+  function isFrozen() { return paused || editing || hovering; }
+
+  function updateFrozenBanner() {
+    let why = "";
+    if (paused) why = "Display paused. Data keeps arriving; press Resume to catch up.";
+    else if (editing) why = "Display held while you type a comment.";
+    else if (hovering) why = "Display held while the pointer is over the table, so rows stay put for clicking.";
+    els.frozen.textContent = why;
+    els.frozen.style.display = why ? "block" : "none";
   }
 
-  function addCell(row, text, className) {
+  function renderHeader() {
+    if (snap) {
+      els.conn.textContent = snap.connection.message;
+      els.device.textContent = snap.device.state || "--";
+      els.timer.textContent = fmtSession(snap.session.duration_s * 1000);
+    }
+    const s = stream.session;
+    if (!s) return;
+    const a = s.accuracy;
+    els.nDetected.textContent = a.detected;
+    els.nWrong.textContent = a.wrong;
+    els.nMissed.textContent = a.missed;
+    if (!a.reviewed || a.accuracy === null) {
+      els.accuracy.textContent = "not reviewed";
+    } else {
+      els.accuracy.textContent = fmtPct(a.accuracy) + " (precision " + fmtPct(a.precision) + ", recall " + fmtPct(a.recall) + ")";
+    }
+    if (document.activeElement !== els.note) els.note.value = s.note || "";
+    if (document.activeElement !== els.reviewed) els.reviewed.checked = !!s.reviewed;
+  }
+
+  function addCell(tr, text, className) {
     const td = document.createElement("td");
     td.textContent = text;
     if (className) td.className = className;
-    row.appendChild(td);
+    tr.appendChild(td);
+    return td;
+  }
+
+  function commentCell(kind, d) {
+    const td = document.createElement("td");
+    td.className = "comment";
+    const input = document.createElement("input");
+    input.type = "text";
+    input.maxLength = 500;
+    input.placeholder = "What it was, outside effects...";
+    input.value = d.comment || "";
+    input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") input.blur(); });
+    input.addEventListener("change", () => {
+      d.comment = input.value;   // show it right away, before the server sends it back
+      send({ cmd: "set_comment", target: kind, id: kind === "event" ? d.idx : d.id, text: input.value });
+    });
+    td.appendChild(input);
+    return td;
+  }
+
+  function actionButton(label, onClick) {
+    const td = document.createElement("td");
+    const btn = document.createElement("button");
+    btn.className = "secondary small";
+    btn.textContent = label;
+    btn.addEventListener("click", onClick);
+    td.appendChild(btn);
+    return td;
   }
 
   function renderTable() {
-    els.count.textContent = events.length;
-    els.flagged.textContent = events.filter((e) => e.wrong).length;
+    pending = false;
+    const items = [];
+    if (els.showRaw.checked) for (const r of stream.raw) items.push({ kind: "raw", t: r.t_ms, rank: 0, d: r });
+    for (const e of stream.events) items.push({ kind: "event", t: e.t_ms, rank: 1, d: e });
+    for (const m of stream.marks) items.push({ kind: "mark", t: m.t_ms, rank: 2, d: m });
 
-    let rows = events.slice();
-    if (els.onlyFlagged.checked) rows = rows.filter((e) => e.wrong);
-    if (els.sort.value === "newest") rows.reverse();
+    let rows = items;
+    if (els.onlyMarked.checked) rows = rows.filter((i) => i.kind === "mark" || (i.kind === "event" && i.d.wrong));
+    const dir = els.sort.value === "newest" ? -1 : 1;
+    rows.sort((a, b) => dir * ((a.t - b.t) || (a.rank - b.rank)));
 
     els.body.textContent = "";
-    for (const e of rows) {
+    for (const item of rows) {
+      const d = item.d;
       const tr = document.createElement("tr");
-      if (e.wrong) tr.className = "wrong";
-      addCell(tr, e.idx);
-      addCell(tr, fmtClock(e.clock));
-      addCell(tr, fmtSession(e.t_ms));
-      addCell(tr, e.name + " (" + e.class + ")", "name");
-      addCell(tr, e.peak_g.toFixed(2) + " g");
-      addCell(tr, e.peak_dps + " dps");
-      addCell(tr, e.confidence);
+      tr.className = item.kind + (item.kind === "event" && d.wrong ? " wrong" : "");
 
-      const td = document.createElement("td");
-      const btn = document.createElement("button");
-      btn.className = "secondary";
-      btn.textContent = e.wrong ? "Undo" : "Wrong";
-      btn.addEventListener("click", () => send({ cmd: e.wrong ? "unflag_event" : "flag_event", id: e.idx }));
-      td.appendChild(btn);
-      tr.appendChild(td);
-
+      if (item.kind === "raw") {
+        addCell(tr, fmtSession(d.t_ms));
+        addCell(tr, fmtClock(d.clock));
+        addCell(tr, "raw");
+        addCell(tr, d.peak_g.toFixed(2) + " g");
+        addCell(tr, Math.round(d.peak_dps) + " dps");
+        addCell(tr, "");
+        addCell(tr, "");
+        tr.appendChild(actionButton("Mark as event", () => {
+          send({ cmd: "mark_event", t_ms: d.peak_t_ms, cls: Number(els.markClass.value) });
+        }));
+      } else if (item.kind === "event") {
+        addCell(tr, fmtSession(d.t_ms));
+        addCell(tr, fmtClock(d.clock));
+        addCell(tr, "#" + d.idx + " " + d.name + " (" + d.class + ")", "name");
+        addCell(tr, d.peak_g.toFixed(2) + " g");
+        addCell(tr, d.peak_dps + " dps");
+        addCell(tr, d.confidence);
+        tr.appendChild(commentCell("event", d));
+        tr.appendChild(actionButton(d.wrong ? "Undo" : "Wrong", () => {
+          send({ cmd: d.wrong ? "unflag_event" : "flag_event", id: d.idx });
+        }));
+      } else {
+        addCell(tr, fmtSession(d.t_ms));
+        addCell(tr, fmtClock(d.clock));
+        addCell(tr, "MISSED " + d.name + " (marked by hand)", "name");
+        addCell(tr, "--");
+        addCell(tr, "--");
+        addCell(tr, "--");
+        tr.appendChild(commentCell("mark", d));
+        tr.appendChild(actionButton("Remove", () => send({ cmd: "unmark_event", id: d.id })));
+      }
       els.body.appendChild(tr);
     }
     els.empty.style.display = rows.length ? "none" : "block";
   }
 
+  function refresh() {
+    if (isFrozen()) { pending = true; } else { renderTable(); }
+    updateFrozenBanner();
+  }
+
+  function csvCell(v) {
+    const s = String(v === null || v === undefined ? "" : v);
+    return /[",\n\r]/.test(s) ? '"' + s.replace(/"/g, '""') + '"' : s;
+  }
+
   function downloadCsv() {
-    const header = ["idx", "seq", "clock", "t_ms", "class", "name", "peak_g", "peak_dps", "confidence", "wrong"];
+    const header = ["kind", "id", "seq", "clock", "t_ms", "class", "name", "peak_g", "peak_dps", "confidence", "wrong", "comment"];
     const lines = [header.join(",")];
-    for (const e of events) {
-      lines.push([e.idx, e.seq, e.clock, e.t_ms, e.class, e.name, e.peak_g, e.peak_dps, e.confidence, e.wrong ? 1 : 0].join(","));
+    for (const e of stream.events) {
+      lines.push([ "event", e.idx, e.seq, e.clock, e.t_ms, e.class, e.name, e.peak_g, e.peak_dps, e.confidence, e.wrong ? 1 : 0, e.comment ].map(csvCell).join(","));
+    }
+    for (const m of stream.marks) {
+      lines.push([ "mark", m.id, "", m.clock, m.t_ms, m.class, m.name, "", "", "", "", m.comment ].map(csvCell).join(","));
+    }
+    if (stream.session && stream.session.note) {
+      lines.push([ "session_note", "", "", "", "", "", "", "", "", "", "", stream.session.note ].map(csvCell).join(","));
     }
     const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
@@ -191,12 +338,15 @@
   function connect() {
     const proto = location.protocol === "https:" ? "wss" : "ws";
     ws = new WebSocket(proto + "://" + location.host + "/ws");
-    ws.onopen = () => { els.link.textContent = "connected"; };
+    ws.onopen = () => {
+      els.link.textContent = "connected";
+      send({ cmd: "set_raw_window", seconds: Number(els.window.value) });
+    };
     ws.onmessage = (m) => {
       let msg;
       try { msg = JSON.parse(m.data); } catch (err) { return; }
-      if (msg.type === "state") { snap = msg.data; renderStatus(); }
-      else if (msg.type === "live_events") { events = msg.data; renderTable(); }
+      if (msg.type === "state") { snap = msg.data; renderHeader(); }
+      else if (msg.type === "live_stream") { stream = msg.data; renderHeader(); refresh(); }
       else if (msg.type === "notice") { showNotice(String(msg.message)); }
     };
     ws.onclose = () => {
@@ -209,9 +359,35 @@
   document.querySelectorAll("button[data-cmd]").forEach((b) => {
     b.addEventListener("click", () => send({ cmd: b.dataset.cmd }));
   });
+
+  els.pause.addEventListener("click", () => {
+    paused = !paused;
+    els.pause.textContent = paused ? "Resume" : "Pause";
+    refresh();
+  });
   document.getElementById("csv").addEventListener("click", downloadCsv);
+
+  els.reviewed.addEventListener("change", () => send({ cmd: "set_reviewed", reviewed: els.reviewed.checked }));
+  els.note.addEventListener("change", () => send({ cmd: "set_comment", target: "session", text: els.note.value }));
+  els.window.addEventListener("change", () => send({ cmd: "set_raw_window", seconds: Number(els.window.value) }));
   els.sort.addEventListener("change", renderTable);
-  els.onlyFlagged.addEventListener("change", renderTable);
+  els.showRaw.addEventListener("change", renderTable);
+  els.onlyMarked.addEventListener("change", renderTable);
+
+  // Hold the table still while a comment is being typed or the pointer is over it. Rows move every
+  // 100 ms otherwise, and a re-draw would wipe a comment box in the middle of typing.
+  els.body.addEventListener("focusin", (ev) => { if (ev.target.tagName === "INPUT") { editing = true; updateFrozenBanner(); } });
+  els.body.addEventListener("focusout", () => {
+    editing = false;
+    updateFrozenBanner();
+    setTimeout(() => { if (pending && !isFrozen()) renderTable(); }, 400);
+  });
+  els.wrap.addEventListener("mouseenter", () => { hovering = true; updateFrozenBanner(); });
+  els.wrap.addEventListener("mouseleave", () => {
+    hovering = false;
+    updateFrozenBanner();
+    if (pending && !isFrozen()) renderTable();
+  });
 
   connect();
 </script>
