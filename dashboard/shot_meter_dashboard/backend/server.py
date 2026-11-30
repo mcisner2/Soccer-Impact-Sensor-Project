@@ -34,7 +34,7 @@ from aiohttp import WSMsgType, web
 
 from ble_central import BleakBLEManager, DashboardViewModel, MockBLEManager, NotConnectedError
 from ble_central.dashboard_state import build_snapshot
-from ble_central.live_events import EventLabels, build_live_events
+from ble_central.live_events import TRUTH_CLASSES, EventLabels, build_live_events
 from ble_central.raw_logger import RawTextLogger
 from ble_central.session_db import SessionDatabase
 
@@ -50,7 +50,7 @@ STATE_READY, STATE_STOPPED = "READY", "STOPPED"
 
 # command name sent by the front end -> what to do
 COMMANDS = {"connect", "disconnect", "calibrate", "recalibrate", "start_session", "stop_session", "new_session",
-            "discard_session", "flag_event", "unflag_event"}
+            "discard_session", "flag_event", "unflag_event", "label_event"}
 
 
 def _origin_allowed(request: web.Request) -> bool:
@@ -68,14 +68,16 @@ def _save_finished_session(vm: DashboardViewModel, archive: Optional[SessionData
     if archive is None:
         return None
     wrong = set(labels.wrong_set(vm.session)) if labels is not None else None
-    saved_id = archive.save_once(vm.session, build_snapshot(vm), live_test=live_test, wrong_events=wrong)
+    truth = dict(labels.truth_map(vm.session)) if labels is not None else None
+    saved_id = archive.save_once(vm.session, build_snapshot(vm), live_test=live_test, wrong_events=wrong,
+                                 truth_events=truth)
     return "Session saved" if saved_id is not None else None
 
 
 async def run_command(vm: DashboardViewModel, name: str, archive: Optional[SessionDatabase] = None,
                       arg: Any = None, live_test: bool = False,
                       labels: Optional[EventLabels] = None,
-                      raw_log: Optional[RawTextLogger] = None) -> Optional[str]:
+                      raw_log: Optional[RawTextLogger] = None, truth: Any = None) -> Optional[str]:
     """Execute one front-end command. Returns a message for the user (an error or a short
     confirmation), or None."""
     try:
@@ -122,6 +124,18 @@ async def run_command(vm: DashboardViewModel, name: str, archive: Optional[Sessi
                 return "Pick an event to mark"
             if not labels.set_wrong(vm.session, arg, name == "flag_event"):
                 return "That event is no longer in this session"
+        elif name == "label_event":
+            # Live-test mode only: record what an event of the current session really was ("" or None clears it).
+            if not live_test or labels is None:
+                return "Start the server with --live-test to label events"
+            if isinstance(arg, bool) or not isinstance(arg, int):
+                return "Pick an event to label"
+            if truth == "":
+                truth = None
+            if truth is not None and truth not in TRUTH_CLASSES:
+                return f"Unknown class: {truth!r}"
+            if not labels.set_truth(vm.session, arg, truth):
+                return "That event is no longer in this session"
     except NotConnectedError:
         return "Not connected to the sensor yet"
     return None
@@ -156,9 +170,11 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
             if live_test and labels is not None:
                 session = vm.session
                 wrong = labels.wrong_set(session)
-                live_key = (id(session), len(session.events), frozenset(wrong))
+                truth = labels.truth_map(session)
+                live_key = (id(session), len(session.events), frozenset(wrong), frozenset(truth.items()))
                 if live_key != last_live_key:
-                    await ws.send_str(json.dumps({"type": "live_events", "data": build_live_events(session, wrong)},
+                    await ws.send_str(json.dumps({"type": "live_events",
+                                                  "data": build_live_events(session, wrong, truth)},
                                                  separators=(",", ":")))
                     last_live_key = live_key
             await asyncio.sleep(PUSH_INTERVAL_S)
@@ -172,12 +188,13 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 data = json.loads(msg.data)
                 cmd = data.get("cmd")
                 arg = data.get("id")
+                truth = data.get("truth")
             except (ValueError, AttributeError):
-                cmd, arg = None, None
+                cmd, arg, truth = None, None, None
             if cmd not in COMMANDS:
                 await ws.send_json({"type": "notice", "message": f"Unknown command: {cmd!r}"})
                 continue
-            message = await run_command(vm, cmd, archive, arg, live_test, labels, raw_log)
+            message = await run_command(vm, cmd, archive, arg, live_test, labels, raw_log, truth)
             if message:
                 await ws.send_json({"type": "notice", "message": message})
     finally:

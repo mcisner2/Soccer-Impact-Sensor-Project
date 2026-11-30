@@ -14,6 +14,7 @@ import {
   type Snapshot,
   type Zone,
 } from "./useSensor";
+import { isHiddenEvent, useMinPassConfidence } from "./eventFilter";
 
 type Screen = "home" | "sessions" | "data";
 
@@ -443,7 +444,15 @@ function LiveDashboard() {
   else if (snap.device.state === "BOOT" || snap.device.state === "SENSOR_INIT") activity = "NOT CALIBRATED";
   else if (snap.device.state) activity = snap.device.state.replace("_", " ");
 
-  const peak = snap?.session.peak_event ?? null;
+  const [minPassConf] = useMinPassConfidence();
+  const serverPeak = snap?.session.peak_event ?? null;
+  // same filter as the Performance screen: if the server's peak is a hidden weak pass, use the tallest shown event
+  const peak =
+    serverPeak && !isHiddenEvent(serverPeak, minPassConf)
+      ? serverPeak
+      : (snap?.session.events ?? [])
+          .filter((e) => !isHiddenEvent(e, minPassConf))
+          .reduce<SensorEvent | null>((best, e) => (!best || e.peak_g > best.peak_g ? e : best), null);
   const ringPct = peak ? Math.min(100, (peak.peak_g / 60) * 100) : 0;
 
   return (
@@ -704,6 +713,7 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
   ];
 
   const controls = getControls(sensor);
+  const [minPassConf, setMinPassConf] = useMinPassConfidence();
 
   return (
     <div className="screen-content diagnostics-screen">
@@ -743,6 +753,31 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
           </div>
         ))}
       </section>
+      <div className="settings-label">EVENT FILTER</div>
+      <section className="card diagnostics-list">
+        <div className="diagnostic-row">
+          <span className="sensor-icon">
+            <Icon name="kick" size={17} />
+          </span>
+          <div>
+            <strong>Hide weak passes</strong>
+            <small>PASS events below this confidence are hidden. 0 shows everything. Kicks and hard impacts always show.</small>
+          </div>
+          <label className="diagnostic-status">
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={5}
+              value={minPassConf}
+              onChange={(e) => setMinPassConf(Number(e.target.value))}
+              aria-label="Minimum confidence for PASS events"
+              style={{ width: "4.5em", font: "inherit", padding: "2px 6px", borderRadius: 6, border: "1px solid var(--line)" }}
+            />{" "}
+            %
+          </label>
+        </div>
+      </section>
       {link === "open" && (
         <div className="control-row diagnostics-actions">
           {connected ? (
@@ -776,12 +811,20 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
 function PerformanceData() {
   const { snap } = useSensorData();
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [minPassConf] = useMinPassConfidence();
   if (showDiagnostics) {
     return <DeviceDiagnostics onClose={() => setShowDiagnostics(false)} />;
   }
 
   const movement = snap?.movement;
   const session = snap?.session;
+  const visibleEvents = (session?.events ?? []).filter((e) => !isHiddenEvent(e, minPassConf));
+  const hiddenCount = (session?.events.length ?? 0) - visibleEvents.length;
+  // the server picks the peak from every event; if that one is hidden, use the tallest event still shown
+  const peakEvent =
+    session?.peak_event && !isHiddenEvent(session.peak_event, minPassConf)
+      ? session.peak_event
+      : visibleEvents.reduce<SensorEvent | null>((best, e) => (!best || e.peak_g > best.peak_g ? e : best), null);
   const totalMoved = movement ? ZONES.reduce((n, z) => n + movement.seconds[z], 0) : 0;
   const hasMovement = !!movement && totalMoved > 0;
 
@@ -808,7 +851,7 @@ function PerformanceData() {
       time: clock(movement.max_speed_t_s),
     });
   }
-  (session?.events ?? []).slice(0, 6).forEach((e) => {
+  visibleEvents.slice(0, 6).forEach((e) => {
     timeline.push({
       key: `ev-${e.seq}-${e.t_s}`,
       icon: eventIcon(e),
@@ -842,8 +885,11 @@ function PerformanceData() {
       <section className="data-hero">
         <div>
           <span>PEAK IMPACT</span>
-          <strong>{fixed(session?.peak_g, 1)}</strong>
-          <small>{session?.peak_event ? `${prettyName(session.peak_event.name)} · g-force` : "No impacts yet"}</small>
+          <strong>{fixed(peakEvent?.peak_g, 1)}</strong>
+          <small>
+            {peakEvent ? `${prettyName(peakEvent.name)} · g-force` : "No impacts yet"}
+            {hiddenCount > 0 ? ` · ${hiddenCount} weak ${hiddenCount === 1 ? "pass" : "passes"} hidden` : ""}
+          </small>
         </div>
         <div className="data-hero-stats">
           <span><strong>{distanceText(snap)}</strong> km</span>
