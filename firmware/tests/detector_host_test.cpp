@@ -394,6 +394,62 @@ int main()
         CHECK(ev3.size() == 1 && ev3[0].eventClass == EventClass::pass && fabsf(ev3[0].peakAccelG - 5.62f) < 1e-3f, "plant 1.05 s before a pass: one PASS event");
     }
 
+    // 23. impact direction (config::detUseImpactAngle): a head-on hit along z with a big peak is a KICK, a hit with a large
+    //     side (x) part is a PASS (inside of the foot), whatever the peak. Gravity sits on y, as with the shin upright.
+    {
+        // feeds a quiet session with one impact of `peak` g at `angleDeg` from z (towards x) at sample `at`, swing on gyro y
+        auto angled = [&](const DetectorParams& params, float peak, float angleDeg, uint32_t at, float gyroDps) {
+            Detector det(params);
+            float rad = angleDeg * 3.14159265f / 180.0f;
+            std::vector<DetectedEvent> out;
+            for (uint32_t i = 0; i < 10 * fs; i++)
+            {
+                ImuSample sample = {};
+                sample.tMs = i * 1000 / fs;
+                sample.accelG[1] = 1.0f;
+                int d = (int)i - (int)at;
+                if (d >= -2 && d <= 2)
+                {
+                    // a 5-sample bump, tallest in the middle, all along the same direction
+                    float k = d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : 0.5f);
+                    sample.accelG[0] = -peak * k * sinf(rad);
+                    sample.accelG[2] = -peak * k * cosf(rad);
+                }
+                if (i + 10 == at) sample.gyroDps[1] = gyroDps;
+                det.feed(sample);
+                DetectedEvent e;
+                while (det.popEvent(e)) out.push_back(e);
+            }
+            det.flush();
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+            return out;
+        };
+        DetectorParams on = DetectorParams::fromConfig();
+        on.useImpactAngle = true;
+        on.kickMaxAngleDeg = 27.0f;
+        DetectorParams off = on;
+        off.useImpactAngle = false;
+
+        auto k15 = angled(on, 12.0f, 15.0f, kickAt, 800.0f);
+        CHECK(k15.size() == 1 && k15[0].eventClass == EventClass::kick, "12 g head-on (15 deg) = KICK");
+        CHECK(k15.size() == 1 && fabsf(k15[0].impactAngleDeg - 15.0f) < 1.5f, "impact angle is measured (15 deg)");
+        auto p40 = angled(on, 12.0f, 40.0f, kickAt, 800.0f);
+        CHECK(p40.size() == 1 && p40[0].eventClass == EventClass::pass, "12 g from the side (40 deg) = PASS");
+        CHECK(p40.size() == 1 && fabsf(p40[0].impactAngleDeg - 40.0f) < 1.5f, "impact angle is measured (40 deg)");
+        auto edgeIn = angled(on, 12.0f, 26.0f, kickAt, 800.0f);
+        auto edgeOut = angled(on, 12.0f, 28.0f, kickAt, 800.0f);
+        CHECK(edgeIn.size() == 1 && edgeIn[0].eventClass == EventClass::kick && edgeOut.size() == 1 && edgeOut[0].eventClass == EventClass::pass,
+              "angle limit sits at 27 deg");
+        auto offRun = angled(off, 12.0f, 40.0f, kickAt, 800.0f);
+        CHECK(offRun.size() == 1 && offRun[0].eventClass == EventClass::kick, "switch off: 12 g from the side is a KICK again (peak rule only)");
+        auto weak = angled(on, 7.0f, 5.0f, kickAt, 800.0f);
+        CHECK(weak.size() == 1 && weak[0].eventClass == EventClass::pass, "head-on but only 7 g = PASS (peak limit still applies)");
+        auto early = angled(on, 12.0f, 40.0f, 30, 800.0f);
+        CHECK(early.size() == 1 && early[0].eventClass == EventClass::kick && early[0].impactAngleDeg < 0.0f,
+              "first 0.27 s of a session: no angle yet, falls back to the peak rule");
+    }
+
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

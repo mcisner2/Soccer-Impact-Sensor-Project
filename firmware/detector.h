@@ -9,6 +9,8 @@
 //   5 g <= a < kick min   PASS                     PASS                             HARD_IMPACT
 //   soft floor <= a < 5   PASS                     PASS                             TRAP
 // Peak acceleration decides kick vs pass, the gyro only says whether there was a swing at all.
+// With useImpactAngle on, a KICK also needs the impact to hit the shin head-on: the angle between the impact acceleration
+// (gravity removed) and the forward axis must be under kickMaxAngleDeg, otherwise it is a PASS (inside-foot contact).
 // With classifyPassTrap off it is the original rule: g >= kickGyroDps = KICK, otherwise HARD_IMPACT, floor 5 g.
 //
 // How it differs from the Python on purpose:
@@ -40,6 +42,7 @@ struct DetectedEvent
     float peakGyroDps = 0.0f;  // largest |gyro| in the window around the impact
     float confidence = 0.0f;   // 0 to 1. Multiply by 100 for the spec's u8
     float thresholdG = 0.0f;   // threshold that was in force at the impact
+    float impactAngleDeg = -1.0f;  // impact direction, 0 = straight along the forward axis, 90 = from the side. -1 = not enough history
 };
 
 struct DetectorParams
@@ -53,6 +56,10 @@ struct DetectorParams
     float passGyroDps;
     float kickMinPeakG;      // classifyPassTrap on: a swing with a peak at or above this is a KICK
     float kickMinGyroDps;    // classifyPassTrap on: and the swing must be at least this fast
+    bool useImpactAngle;     // classifyPassTrap on: and the impact angle must be under kickMaxAngleDeg
+    float kickMaxAngleDeg;
+    uint8_t angleForwardAxis, angleSideAxis;  // 0 = x, 1 = y, 2 = z
+    uint32_t angleGravityFromMs, angleGravityToMs, angleImpactHalfMs;
     uint32_t refractoryMs;
     uint32_t gyroBeforeMs;
     uint32_t gyroAfterMs;
@@ -67,7 +74,7 @@ class Detector
     public:
         // Capacities. The constructor clamps the parameters to these.
         static constexpr size_t maxBaselineSamples = 1280;  // 5 s at up to 256 Hz
-        static constexpr size_t historySamples = 1024;      // gyro/time history, 4.65 s at 220 Hz. Must exceed gyroBefore + 2 x refractory, or close peaks get resolved apart
+        static constexpr size_t historySamples = 1024;      // gyro/accel/time history, 4.65 s at 220 Hz. Must exceed gyroBefore + 2 x refractory, or close peaks get resolved apart
         static constexpr size_t maxClusterPeaks = 16;       // peaks closer together than the refractory period
         static constexpr size_t eventQueueSize = 16;
 
@@ -97,10 +104,12 @@ class Detector
         void onPeak(uint32_t peakIndex, float height);
         void resolveCluster(uint32_t lastIdx);
         void pushEvent(const DetectedEvent& e);
+        float impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
 
         DetectorParams cfg;
         float floorG;  // lowest threshold the detector will use
         uint32_t refractorySamples, gyroBeforeSamples, gyroAfterSamples, windowSamples, hopSamples;
+        uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples;
 
         uint32_t count = 0;  // samples fed since reset(), index of the next sample
 
@@ -114,6 +123,7 @@ class Detector
         // history for the gyro window and timestamps, indexed by sample number modulo historySamples
         float gyroMag[historySamples];
         uint32_t timeMs[historySamples];
+        float accelHist[historySamples][3];  // raw accel vector (g), for the impact angle. 12 KB
 
         // local-maximum tracking (same rules as scipy's find_peaks, including flat tops)
         float prev = 0.0f;

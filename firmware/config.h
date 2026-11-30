@@ -86,6 +86,17 @@ namespace config
     constexpr float detPassGyroDps = 250.0f;         // swing at or above this = a pass, below = a trap or a knock
     constexpr float detKickMinPeakG = 8.5f;          // swing + peak at or above this = KICK, below = PASS. 11/22 field runs: best limit was 7.0 g and 8.8 g per run [ASSUMPTION]
     constexpr float detKickMinGyroDps = 400.0f;      // slowest swing that still counts as a kick (weakest labeled kick: 380 dps) [ASSUMPTION]
+    // Impact direction (11/29): a laces kick hits the shin head-on (accel along the board's z axis), an inside-foot pass
+    // hits it from the side (x). Angle = atan2(|side|, |forward|) of the impact accel with gravity removed. 11/29 live test,
+    // one player, in-sample: kicks 1.6 to 25.2 deg, passes over 8.5 g 29.1 to 55.2 deg; rule went from 23/36 to 36/36 correct.
+    // Depends on how the board sits in the shin guard: if it turns around the shin, x and z mix. [ASSUMPTION]
+    constexpr bool detUseImpactAngle = true;         // false = kick vs pass by peak g and gyro only, as before 11/29
+    constexpr float detKickMaxAngleDeg = 27.0f;      // swing + peak + angle under this = KICK, at or over = PASS (midpoint of 25.2 and 29.1)
+    constexpr uint8_t detAngleForwardAxis = 2;       // board axis pointing out of the front of the shin (z)
+    constexpr uint8_t detAngleSideAxis = 0;          // board axis across the shin (x). Sign ignored, so either leg works
+    constexpr uint32_t detAngleGravityFromMs = 270;  // gravity estimate = mean accel from this long before the impact ...
+    constexpr uint32_t detAngleGravityToMs = 95;     // ... to this long before it (before the foot meets the ball)
+    constexpr uint32_t detAngleImpactHalfMs = 10;    // impact vector = mean accel within this of the peak sample (about +-2 samples)
     constexpr uint32_t detGyroBeforeMs = 150;        // gyro window around the impact: the swing comes before ball contact
     constexpr uint32_t detGyroAfterMs = 50;          // must stay <= detRefractoryMs (the detector clamps it)
     constexpr uint32_t detBaselineWindowMs = 5000;   // trailing window for the threshold statistics

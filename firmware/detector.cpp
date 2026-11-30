@@ -49,6 +49,13 @@ DetectorParams DetectorParams::fromConfig()
     p.passGyroDps = config::detPassGyroDps;
     p.kickMinPeakG = config::detKickMinPeakG;
     p.kickMinGyroDps = config::detKickMinGyroDps;
+    p.useImpactAngle = config::detUseImpactAngle;
+    p.kickMaxAngleDeg = config::detKickMaxAngleDeg;
+    p.angleForwardAxis = config::detAngleForwardAxis;
+    p.angleSideAxis = config::detAngleSideAxis;
+    p.angleGravityFromMs = config::detAngleGravityFromMs;
+    p.angleGravityToMs = config::detAngleGravityToMs;
+    p.angleImpactHalfMs = config::detAngleImpactHalfMs;
     p.refractoryMs = config::detRefractoryMs;
     p.gyroBeforeMs = config::detGyroBeforeMs;
     p.gyroAfterMs = config::detGyroAfterMs;
@@ -65,6 +72,9 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     gyroAfterSamples = cfg.gyroAfterMs * cfg.sampleRateHz / 1000;
     windowSamples = cfg.baselineWindowMs * cfg.sampleRateHz / 1000;
     hopSamples = cfg.baselineHopMs * cfg.sampleRateHz / 1000;
+    angleGravityFromSamples = cfg.angleGravityFromMs * cfg.sampleRateHz / 1000;
+    angleGravityToSamples = cfg.angleGravityToMs * cfg.sampleRateHz / 1000;
+    angleImpactHalfSamples = cfg.angleImpactHalfMs * cfg.sampleRateHz / 1000;
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
     floorG = cfg.classifyPassTrap && cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
@@ -78,6 +88,11 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     if (gyroAfterSamples > refractorySamples) gyroAfterSamples = refractorySamples;
     // history must hold the window before the oldest peak that can still be waiting (see resolveCluster)
     if (gyroBeforeSamples > historySamples / 4) gyroBeforeSamples = historySamples / 4;
+    if (angleGravityFromSamples > historySamples / 4) angleGravityFromSamples = historySamples / 4;
+    if (angleGravityToSamples > angleGravityFromSamples) angleGravityToSamples = angleGravityFromSamples;
+    if (angleImpactHalfSamples > gyroAfterSamples) angleImpactHalfSamples = gyroAfterSamples;  // samples after the peak must exist when it is decided
+    if (cfg.angleForwardAxis > 2) cfg.angleForwardAxis = 2;
+    if (cfg.angleSideAxis > 2) cfg.angleSideAxis = 0;
 
     reset();
 }
@@ -256,6 +271,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
         }
 
         DetectedEvent e;
+        float angle = -1.0f;
         float peakG = peak.height;
         bool strong = peakG >= cfg.minPeakG;  // 5 g or more: a real strike or knock, not just a soft contact
         EventClass cls;
@@ -271,7 +287,14 @@ void Detector::resolveCluster(uint32_t lastIdx)
             }
             else
             {
-                cls = (peakG >= cfg.kickMinPeakG && gyroPeak >= cfg.kickMinGyroDps) ? EventClass::kick : EventClass::pass;
+                bool kick = peakG >= cfg.kickMinPeakG && gyroPeak >= cfg.kickMinGyroDps;
+                if (kick && cfg.useImpactAngle)
+                {
+                    angle = impactAngle(peak.index, oldestKept, lastIdx);
+                    // no angle (start of session, history too short): fall back to the peak/gyro rule
+                    kick = angle < 0.0f || angle < cfg.kickMaxAngleDeg;
+                }
+                cls = kick ? EventClass::kick : EventClass::pass;
             }
         }
         else
@@ -284,6 +307,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
         e.peakAccelG = peakG;
         e.peakGyroDps = gyroPeak;
         e.thresholdG = peak.threshold;
+        e.impactAngleDeg = angle >= 0.0f ? angle : impactAngle(peak.index, oldestKept, lastIdx);  // reported for every event, for tuning
 
         // how far above the reference level, plus how far above the gyro gate for classes that have one, clipped to 0..1.
         // KICK and HARD_IMPACT keep the 5 g reference they always had, so their confidence does not change with the soft floor.
@@ -322,6 +346,10 @@ void Detector::feed(const ImuSample& s)
 
     baseline[idx % maxBaselineSamples] = dynamicG;
     gyroMag[idx % historySamples] = sqrtf(g2);
+    for (int axis = 0; axis < 3; axis++)
+    {
+        accelHist[idx % historySamples][axis] = s.accelG[axis];
+    }
     timeMs[idx % historySamples] = s.tMs;
 
     // local maxima, same rules as find_peaks: a rise starts a candidate, a flat top keeps it,
@@ -363,6 +391,42 @@ void Detector::feed(const ImuSample& s)
             resolveCluster(idx);
         }
     }
+}
+
+// Direction of the impact: mean accel around the peak minus the mean accel shortly before it (gravity plus the slow
+// part of the swing), then the angle between that vector's forward and side parts. -1 if the history does not
+// reach back far enough (the first fraction of a second of a session) or the impact vector has no forward/side part.
+float Detector::impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const
+{
+    if (peakIndex < angleGravityFromSamples || peakIndex - angleGravityFromSamples < oldestKept)
+    {
+        return -1.0f;
+    }
+    if (peakIndex + angleImpactHalfSamples > lastIdx || angleGravityFromSamples <= angleGravityToSamples)
+    {
+        return -1.0f;
+    }
+
+    float gravity[3] = { 0.0f, 0.0f, 0.0f };
+    uint32_t n = 0;
+    for (uint32_t j = peakIndex - angleGravityFromSamples; j < peakIndex - angleGravityToSamples; j++, n++)
+    {
+        for (int axis = 0; axis < 3; axis++) gravity[axis] += accelHist[j % historySamples][axis];
+    }
+    float impact[3] = { 0.0f, 0.0f, 0.0f };
+    uint32_t m = 0;
+    for (uint32_t j = peakIndex - angleImpactHalfSamples; j <= peakIndex + angleImpactHalfSamples; j++, m++)
+    {
+        for (int axis = 0; axis < 3; axis++) impact[axis] += accelHist[j % historySamples][axis];
+    }
+
+    float forward = fabsf(impact[cfg.angleForwardAxis] / m - gravity[cfg.angleForwardAxis] / n);
+    float side = fabsf(impact[cfg.angleSideAxis] / m - gravity[cfg.angleSideAxis] / n);
+    if (forward == 0.0f && side == 0.0f)
+    {
+        return -1.0f;
+    }
+    return atan2f(side, forward) * 57.29578f;
 }
 
 void Detector::flush()
