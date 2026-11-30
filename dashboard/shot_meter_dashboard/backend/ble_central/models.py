@@ -139,6 +139,7 @@ class Event:
     peak_gyro_dps: int
     confidence: int  # 0-100
     flags: int
+    impact_angle_deg: Optional[int] = None  # 0-90 deg from head-on (firmware since 11/29); None = not sent or not measured
 
     @property
     def event_class_name(self) -> str:

@@ -103,6 +103,24 @@ namespace config
     constexpr uint32_t detAngleGravityFromMs = 270;  // gravity estimate = mean accel from this long before the impact ...
     constexpr uint32_t detAngleGravityToMs = 95;     // ... to this long before it (before the foot meets the ball)
     constexpr uint32_t detAngleImpactHalfMs = 10;    // impact vector = mean accel within this of the peak sample (about +-2 samples)
+    // Kick score (11/30): replaces the angle rule when on. A weighted sum of six measurements; KICK when it is above 0.
+    // Logistic regression on 147 labeled kicks and passes from the 11/29 raw logs (sessions 3 to 8, one player).
+    // Tested leave-one-session-out: 139/147 (95%) vs 122/147 (83%) for peak g + angle, and it held up when the
+    // kicking style changed (session 7: 19/20 vs 11/20). [ASSUMPTION] one player; refit when more labeled data exists.
+    //   peak   = peak dynamic accel (g)
+    //   fwd    = |impact accel along the forward axis| (g), side = |along the side axis| (g); gravity removed as for the angle
+    //   gx/gy/gz = largest |gyro| on each board axis from 150 to 10 ms before contact (dps). gy = twist around the shin:
+    //   an inside-foot pass turns the leg outward, a kick swings straight
+    constexpr bool detUseKickScore = true;           // false = peak g + gyro + impact angle (detUseImpactAngle), as before 11/30
+    constexpr float detScoreWPeak = 0.426764f;
+    constexpr float detScoreWFwd = 0.447022f;
+    constexpr float detScoreWSide = -0.502559f;
+    constexpr float detScoreWGx = 0.007743f;
+    constexpr float detScoreWGy = -0.009896f;
+    constexpr float detScoreWGz = -0.007135f;
+    constexpr float detScoreBias = -3.566428f;
+    constexpr uint32_t detScoreSwingFromMs = 150;    // swing window for gx/gy/gz: from this long before contact ...
+    constexpr uint32_t detScoreSwingToMs = 10;       // ... to this long before it (contact itself excluded)
     constexpr uint32_t detGyroBeforeMs = 150;        // gyro window around the impact: the swing comes before ball contact
     constexpr uint32_t detGyroAfterMs = 50;          // must stay <= detRefractoryMs (the detector clamps it)
     constexpr uint32_t detBaselineWindowMs = 5000;   // trailing window for the threshold statistics

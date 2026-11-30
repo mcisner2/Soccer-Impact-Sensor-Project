@@ -50,6 +50,16 @@ DetectorParams DetectorParams::fromConfig()
     p.kickMinPeakG = config::detKickMinPeakG;
     p.kickMinGyroDps = config::detKickMinGyroDps;
     p.useImpactAngle = config::detUseImpactAngle;
+    p.useKickScore = config::detUseKickScore;
+    p.scoreWPeak = config::detScoreWPeak;
+    p.scoreWFwd = config::detScoreWFwd;
+    p.scoreWSide = config::detScoreWSide;
+    p.scoreWGx = config::detScoreWGx;
+    p.scoreWGy = config::detScoreWGy;
+    p.scoreWGz = config::detScoreWGz;
+    p.scoreBias = config::detScoreBias;
+    p.scoreSwingFromMs = config::detScoreSwingFromMs;
+    p.scoreSwingToMs = config::detScoreSwingToMs;
     p.keepTraps = config::detKeepTraps;
     p.trapKeepMinGapMs = config::detTrapKeepMinGapMs;
     p.kickMaxAngleDeg = config::detKickMaxAngleDeg;
@@ -78,6 +88,8 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     angleGravityToSamples = cfg.angleGravityToMs * cfg.sampleRateHz / 1000;
     angleImpactHalfSamples = cfg.angleImpactHalfMs * cfg.sampleRateHz / 1000;
     trapKeepMinGapSamples = cfg.trapKeepMinGapMs * cfg.sampleRateHz / 1000;
+    scoreSwingFromSamples = cfg.scoreSwingFromMs * cfg.sampleRateHz / 1000;
+    scoreSwingToSamples = cfg.scoreSwingToMs * cfg.sampleRateHz / 1000;
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
     floorG = cfg.classifyPassTrap && cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
@@ -96,6 +108,8 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     if (angleImpactHalfSamples > gyroAfterSamples) angleImpactHalfSamples = gyroAfterSamples;  // samples after the peak must exist when it is decided
     if (cfg.angleForwardAxis > 2) cfg.angleForwardAxis = 2;
     if (cfg.angleSideAxis > 2) cfg.angleSideAxis = 0;
+    if (scoreSwingFromSamples > historySamples / 4) scoreSwingFromSamples = historySamples / 4;
+    if (scoreSwingToSamples >= scoreSwingFromSamples) scoreSwingToSamples = scoreSwingFromSamples > 0 ? scoreSwingFromSamples - 1 : 0;
 
     reset();
 }
@@ -281,6 +295,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
 
         DetectedEvent e;
         float angle = -1.0f;
+        float score = NAN;
         float peakG = peak.height;
         bool strong = peakG >= cfg.minPeakG;  // 5 g or more: a real strike or knock, not just a soft contact
         EventClass cls;
@@ -296,12 +311,22 @@ void Detector::resolveCluster(uint32_t lastIdx)
             }
             else
             {
-                bool kick = peakG >= cfg.kickMinPeakG && gyroPeak >= cfg.kickMinGyroDps;
-                if (kick && cfg.useImpactAngle)
+                score = cfg.useKickScore ? kickScore(peak.index, peakG, oldestKept, lastIdx) : NAN;
+                bool kick;
+                if (!isnan(score))
                 {
-                    angle = impactAngle(peak.index, oldestKept, lastIdx);
-                    // no angle (start of session, history too short): fall back to the peak/gyro rule
-                    kick = angle < 0.0f || angle < cfg.kickMaxAngleDeg;
+                    kick = score > 0.0f;
+                }
+                else
+                {
+                    // score off, or not enough history for it (start of session): peak/gyro rule, plus the angle check
+                    kick = peakG >= cfg.kickMinPeakG && gyroPeak >= cfg.kickMinGyroDps;
+                    if (kick && cfg.useImpactAngle)
+                    {
+                        angle = impactAngle(peak.index, oldestKept, lastIdx);
+                        // no angle either: the peak/gyro rule alone
+                        kick = angle < 0.0f || angle < cfg.kickMaxAngleDeg;
+                    }
                 }
                 cls = kick ? EventClass::kick : EventClass::pass;
             }
@@ -317,6 +342,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
         e.peakGyroDps = gyroPeak;
         e.thresholdG = peak.threshold;
         e.impactAngleDeg = angle >= 0.0f ? angle : impactAngle(peak.index, oldestKept, lastIdx);  // reported for every event, for tuning
+        e.kickScore = score;
 
         // how far above the reference level, plus how far above the gyro gate for classes that have one, clipped to 0..1.
         // KICK and HARD_IMPACT keep the 5 g reference they always had, so their confidence does not change with the soft floor.
@@ -325,7 +351,14 @@ void Detector::resolveCluster(uint32_t lastIdx)
         if (cls == EventClass::kick)
         {
             // new rule: how far past the kick peak limit. old rule: how far past the kick gyro gate
-            conf += cfg.classifyPassTrap ? 0.5f * (peakG / cfg.kickMinPeakG - 1.0f) : 0.5f * (gyroPeak / cfg.kickGyroDps - 1.0f);
+            if (!isnan(score))
+            {
+                conf += 0.5f * tanhf(0.5f * score);  // score margin: 0 at the kick/pass boundary, towards 0.5 far above it
+            }
+            else
+            {
+                conf += cfg.classifyPassTrap ? 0.5f * (peakG / cfg.kickMinPeakG - 1.0f) : 0.5f * (gyroPeak / cfg.kickGyroDps - 1.0f);
+            }
         }
         else if (cls == EventClass::pass)
         {
@@ -358,6 +391,7 @@ void Detector::feed(const ImuSample& s)
     for (int axis = 0; axis < 3; axis++)
     {
         accelHist[idx % historySamples][axis] = s.accelG[axis];
+        gyroHist[idx % historySamples][axis] = s.gyroDps[axis];
     }
     timeMs[idx % historySamples] = s.tMs;
 
@@ -418,20 +452,18 @@ float Detector::gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t
     return gyroPeak;
 }
 
-// Direction of the impact: mean accel around the peak minus the mean accel shortly before it (gravity plus the slow
-// part of the swing), then the angle between that vector's forward and side parts. -1 if the history does not
-// reach back far enough (the first fraction of a second of a session) or the impact vector has no forward/side part.
-float Detector::impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const
+// Impact accel vector with gravity removed: mean around the peak minus the mean shortly before it. False when the history
+// does not reach back far enough (the first fraction of a second of a session) or the samples after the peak are missing.
+bool Detector::impactVector(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx, float out[3]) const
 {
     if (peakIndex < angleGravityFromSamples || peakIndex - angleGravityFromSamples < oldestKept)
     {
-        return -1.0f;
+        return false;
     }
     if (peakIndex + angleImpactHalfSamples > lastIdx || angleGravityFromSamples <= angleGravityToSamples)
     {
-        return -1.0f;
+        return false;
     }
-
     float gravity[3] = { 0.0f, 0.0f, 0.0f };
     uint32_t n = 0;
     for (uint32_t j = peakIndex - angleGravityFromSamples; j < peakIndex - angleGravityToSamples; j++, n++)
@@ -444,9 +476,45 @@ float Detector::impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t la
     {
         for (int axis = 0; axis < 3; axis++) impact[axis] += accelHist[j % historySamples][axis];
     }
+    for (int axis = 0; axis < 3; axis++) out[axis] = impact[axis] / m - gravity[axis] / n;
+    return true;
+}
 
-    float forward = fabsf(impact[cfg.angleForwardAxis] / m - gravity[cfg.angleForwardAxis] / n);
-    float side = fabsf(impact[cfg.angleSideAxis] / m - gravity[cfg.angleSideAxis] / n);
+// Weighted kick score (config.h "Kick score"). NAN when the impact vector or the swing window is not available.
+float Detector::kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, uint32_t lastIdx) const
+{
+    float d[3];
+    if (!impactVector(peakIndex, oldestKept, lastIdx, d))
+    {
+        return NAN;
+    }
+    if (peakIndex < scoreSwingFromSamples || peakIndex - scoreSwingFromSamples < oldestKept)
+    {
+        return NAN;
+    }
+    float swing[3] = { 0.0f, 0.0f, 0.0f };
+    for (uint32_t j = peakIndex - scoreSwingFromSamples; j < peakIndex - scoreSwingToSamples; j++)
+    {
+        for (int axis = 0; axis < 3; axis++) swing[axis] = fmaxf(swing[axis], fabsf(gyroHist[j % historySamples][axis]));
+    }
+    float fwd = fabsf(d[cfg.angleForwardAxis]);
+    float side = fabsf(d[cfg.angleSideAxis]);
+    return cfg.scoreBias + cfg.scoreWPeak * peakG + cfg.scoreWFwd * fwd + cfg.scoreWSide * side
+         + cfg.scoreWGx * swing[0] + cfg.scoreWGy * swing[1] + cfg.scoreWGz * swing[2];
+}
+
+// Direction of the impact: mean accel around the peak minus the mean accel shortly before it (gravity plus the slow
+// part of the swing), then the angle between that vector's forward and side parts. -1 if the history does not
+// reach back far enough (the first fraction of a second of a session) or the impact vector has no forward/side part.
+float Detector::impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const
+{
+    float d[3];
+    if (!impactVector(peakIndex, oldestKept, lastIdx, d))
+    {
+        return -1.0f;
+    }
+    float forward = fabsf(d[cfg.angleForwardAxis]);
+    float side = fabsf(d[cfg.angleSideAxis]);
     if (forward == 0.0f && side == 0.0f)
     {
         return -1.0f;

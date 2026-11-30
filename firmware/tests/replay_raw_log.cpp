@@ -1,6 +1,6 @@
 // replay_raw_log.cpp
 // Runs a raw IMU log from the dashboard (backend/raw_logs/raw_*.txt, saved with server.py --raw-log) through the
-// firmware detector on a laptop, with the impact-angle check off and on, and scores it against the labeled CSV the
+// firmware detector on a laptop in three modes (peak g only; + impact angle; kick score), and scores it against the labeled CSV the
 // /live page downloads for the same session.
 //
 //   g++ -std=c++17 -O2 -I. detector.cpp tests/replay_raw_log.cpp -o replay
@@ -153,10 +153,12 @@ int main(int argc, char** argv)
     printf("%zu samples, gyro bias %.2f %.2f %.2f dps (spread %.2f), %zu labeled events in the CSV\n",
            samples.size(), bias[0], bias[1], bias[2], bestSpread, labels.size());
 
-    for (int mode = 0; mode < 2; mode++)
+    const char* modeNames[3] = { "peak g only (angle off, score off)", "peak g + impact angle (score off)", "kick score" };
+    for (int mode = 0; mode < 3; mode++)
     {
         DetectorParams params = DetectorParams::fromConfig();
         params.useImpactAngle = mode == 1;
+        params.useKickScore = mode == 2;
         Detector det(params);
         std::vector<DetectedEvent> out;
         for (ImuSample s : samples)
@@ -170,7 +172,7 @@ int main(int argc, char** argv)
         DetectedEvent e;
         while (det.popEvent(e)) out.push_back(e);
 
-        printf("\n=== impact angle %s: %zu events ===\n", mode ? "ON" : "OFF", out.size());
+        printf("\n=== %s: %zu events ===\n", modeNames[mode], out.size());
         int correct = 0, scored = 0, missing = 0;
         for (const Label& l : labels)
         {
@@ -188,8 +190,8 @@ int main(int argc, char** argv)
             correct += ok;
             if (!ok)
             {
-                printf("  t=%7ld %-11s -> %-11s %5.1f g %5.0f dps %5.1f deg\n", l.tMs, l.truth.c_str(),
-                       className(match->eventClass), match->peakAccelG, match->peakGyroDps, match->impactAngleDeg);
+                printf("  t=%7ld %-11s -> %-11s %5.1f g %5.0f dps %5.1f deg score %6.2f\n", l.tMs, l.truth.c_str(),
+                       className(match->eventClass), match->peakAccelG, match->peakGyroDps, match->impactAngleDeg, match->kickScore);
             }
         }
         int extra = 0;

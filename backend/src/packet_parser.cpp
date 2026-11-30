@@ -57,7 +57,7 @@ namespace
         return p;
     }
 
-    parser::EventPacket parseEvent(const uint8_t* d)
+    parser::EventPacket parseEvent(const uint8_t* d, size_t length)
     {
         parser::EventPacket p;
         p.eventClass = d[1];
@@ -67,6 +67,7 @@ namespace
         p.peakGyroDps = getU16(d + 10);
         p.confidence = d[12];
         p.flags = d[13];
+        p.impactAngleDeg = length > parser::eventSizeLegacy ? d[14] : parser::impactAngleUnknown;
         return p;
     }
 
@@ -125,8 +126,8 @@ namespace parser
                 return ok(parseStatus(data));
 
             case typeEvent:
-                if (length != eventSize) return fail(ParseError::BadLength);
-                return ok(parseEvent(data));
+                if (length != eventSize && length != eventSizeLegacy) return fail(ParseError::BadLength);
+                return ok(parseEvent(data, length));
 
             case typeTelemetry:
                 if (length != telemetrySize) return fail(ParseError::BadLength);

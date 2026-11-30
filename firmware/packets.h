@@ -16,7 +16,8 @@ namespace packets
     constexpr uint8_t typeRaw = 0x04;
 
     constexpr size_t statusSize = 12;
-    constexpr size_t eventSize = 14;
+    constexpr size_t eventSize = 15;  // 14 until 11/29; byte 14 = impact angle
+    constexpr uint8_t impactAngleUnknown = 255;
     constexpr size_t telemetrySize = 20;
     constexpr size_t rawHeaderSize = 8;
     constexpr size_t rawSampleSize = 14;
@@ -55,6 +56,7 @@ namespace packets
         uint16_t peakGyroDps;
         uint8_t confidence;
         uint8_t flags;
+        uint8_t impactAngleDeg;  // 0-90 deg from head-on (detector.h), impactAngleUnknown = not measured
     };
 
     struct TelemetryFields

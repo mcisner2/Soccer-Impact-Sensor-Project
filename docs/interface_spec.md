@@ -205,6 +205,8 @@ These come from synthetic data, so **treat them as starting points to retune on 
 | `KICK_MAX_ANGLE_DEG` | 27° | n/a | Largest impact angle from the forward (z) axis towards the side (x) axis that still counts as a kick **[ASSUMPTION]** |
 | `KEEP_TRAPS` | true | n/a | A trap-like peak survives a stronger neighbour at least `TRAP_KEEP_MIN_GAP_MS` away **[ASSUMPTION]** |
 | `TRAP_KEEP_MIN_GAP_MS` | 600 | n/a | Closer than this a trap-like bump still merges into the stronger peak **[ASSUMPTION]** |
+| `USE_KICK_SCORE` | true | n/a | KICK vs PASS for a strong swinging hit by the weighted kick score below, instead of peak g + impact angle **[ASSUMPTION]** |
+| `SCORE_W_*`, `SCORE_BIAS` | peak +0.4268, fwd +0.4470, side −0.5026, gx +0.0077, gy −0.0099, gz −0.0071, bias −3.566 | n/a | Logistic regression on 147 labeled touches, one player (11/29) **[ASSUMPTION]** |
 | `CLASSIFY_PASS_TRAP` | true | n/a | false = only KICK and HARD_IMPACT, as in v0.1 |
 | `PASS_GYRO_DPS` | 250 | n/a | A swing at least this fast. Below it, a contact is HARD_IMPACT (5 g and up) or TRAP (soft) **[ASSUMPTION]** |
 | `SOFT_MIN_PEAK_G` | 3.5 | n/a | Floor for soft contacts. 5.0 turns the soft class off. Was 5.0 until 11/23 **[ASSUMPTION]** |
@@ -216,6 +218,8 @@ Impact angle (11/29): with raw logging on, the 11/29 session (36 labeled touches
 Refractory 1.25 s (11/29): in the second 11/29 live test, 3 of 11 events were plants or general movement, and two of them sat 1.05 s before a pass and 0.73 s after a kick, just outside 0.70 s. 1.25 s absorbs both into the real touch. Replaying peak g and gyro only: the 11/22 runs go from 89 of 108 surviving events correct to 89 of 106 (the two extra merges, R1K 30.8 s and R2K 63.7 s, were both flagged wrong and look like double counts), the 11/29 test goes from 8 of 11 to 8 of 9. The cost: two real touches less than 1.25 s apart (a trap then a pass, quick one-twos) count once as the taller one, and every event arrives about 1.25 s late. The detector's history buffer went from 512 to 1024 samples, because a cluster is force-decided once it is historySamples − gyroBefore − refractory samples old, which at 512 samples was under 1 s and would have kept 1.0 to 1.25 s pairs apart.
 
 Keep traps (11/29): all 3 traps in the 11/29 raw-logged sessions came 0.74 to 0.86 s after a kick (the ball coming back), and the 1.25 s refractory period merged them into the kick. With `KEEP_TRAPS` on, a peak that would be a TRAP (under 5 g, gyro under 250 dps) is not removed by a stronger neighbour at least `TRAP_KEEP_MIN_GAP_MS` (600 ms) away; closer bumps (pre-contact, ringing) still merge, plants with a swing still merge (the two 11/29 plants had 289 and 291 dps), and trap-like peaks still merge with each other. A peak already decided is never removed by a later, smaller one, so a kept trap cannot take out the kick that spared it. Replayed through the firmware: session 3 goes to 36 of 36, session 4 to 48 of 53, all 3 traps kept, no extra events. Evidence: 3 traps and 2 plants **[ASSUMPTION]**.
+
+Kick score (11/30): the impact angle failed when the player kicked a little differently (session 8: kicks at 26° to 55°, 6 of 12 touches right) and when the shin guard turned (session 7). Over sessions 3 to 8 (147 labeled kicks and passes, one player) 19 features were measured around each touch and every rule was tested leave-one-session-out (tuned on five sessions, scored on the sixth). A logistic score on six of them got 139 of 147 (95%), against 122 (83%) for peak g + angle and 105 (71%) for peak g alone: `score = −3.566 + 0.4268·peak + 0.4470·|fwd| − 0.5026·|side| + 0.0077·gx − 0.0099·gy − 0.0071·gz`, KICK when above 0. `fwd`/`side` are the impact accel along z/x with gravity removed (as for the angle); `gx`/`gy`/`gz` are the largest |gyro| per board axis from 150 to 10 ms before contact. The strongest terms are `gy` (twist around the shin: an inside-foot pass turns the leg outward) and peak g; every weight kept its sign in all six leave-one-out fits. `gy` is the only term that a guard turning around the shin cannot change. Replayed through the firmware: 146 of 153 labeled events (in-sample). About 25 rules were compared, so expect a few points below 95% on new sessions; one player only. The 11/22 field data came from a different player and has no raw logs, so it was not used.
 
 Why the other values (synthetic data only; the refractory figures in this paragraph are from the original 0.15 s setting): in the stress test, a 0.30 s refractory period merged kicks less than 0.35 s apart, and 0.15 s did not. With 0.15 s and 650 dps, the detector found 98.3% of kicks (737 of 750) with no false detections on 30 fresh sessions at 220 Hz, and 97.7% at 200 Hz. On the synthetic sessions the adaptive part of the threshold never exceeded the 5 g floor, so the threshold was effectively fixed at 5 g there. The adaptive part is tested against Python on noisy sessions, but it has not been exercised on real data.
 
@@ -276,7 +280,7 @@ START_SESSION is rejected with `ERR_NOT_CALIBRATED` unless calibration passed.
 
 The firmware sets `cal_stale` (and `WARN_CAL_STALE` when no more serious code is active) whenever `calibration::needsRefresh()` is true.
 
-### 6.3 Event packet, 14 bytes
+### 6.3 Event packet, 15 bytes
 
 | Offset | Type | Field |
 |---|---|---|
@@ -288,6 +292,7 @@ The firmware sets `cal_stale` (and `WARN_CAL_STALE` when no more serious code is
 | 10 | u16 | `peak_gyro_dps` |
 | 12 | u8 | `confidence` (0–100) |
 | 13 | u8 | `flags` |
+| 14 | u8 | `impact_angle_deg`: 0–90, angle of the impact from head-on (§5.2 impact angle); 255 = not measured. Added 11/29, so the packet is 15 bytes; parsers still accept the 14-byte packet from older firmware |
 
 The dashboard should detect dropped events from gaps in `seq`. **[OPEN]** The dashboard and firmware must use the same event names and codes; the team has not agreed a list yet.
 

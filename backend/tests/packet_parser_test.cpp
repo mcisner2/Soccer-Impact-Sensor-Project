@@ -42,7 +42,8 @@ TEST(PacketParser, DecodesEvent)
         0xB8, 0x0B,  // peak_accel_cg = 0x0BB8 = 3000 (30 g)
         0xF4, 0x01,  // peak_gyro_dps = 0x01F4 = 500
         0x5A,        // confidence = 90
-        0x00         // flags
+        0x00,        // flags
+        0x11         // impact angle = 17 deg
     };
     ParseResult r = parse(bytes.data(), bytes.size());
     ASSERT_EQ(r.error, ParseError::None);
@@ -55,6 +56,18 @@ TEST(PacketParser, DecodesEvent)
     EXPECT_EQ(e->peakGyroDps, 500);
     EXPECT_EQ(e->confidence, 90);
     EXPECT_EQ(e->flags, 0);
+    EXPECT_EQ(e->impactAngleDeg, 17);
+}
+
+TEST(PacketParser, DecodesLegacy14ByteEventWithoutAngle)
+{
+    const std::vector<uint8_t> bytes = {0x02, 0x03, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0xB8, 0x0B, 0xF4, 0x01, 0x5A, 0x00};
+    ParseResult r = parse(bytes.data(), bytes.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*r.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->eventClass, 3);
+    EXPECT_EQ(e->impactAngleDeg, impactAngleUnknown);
 }
 
 TEST(PacketParser, DecodesTelemetryWithNegativeLongitude)

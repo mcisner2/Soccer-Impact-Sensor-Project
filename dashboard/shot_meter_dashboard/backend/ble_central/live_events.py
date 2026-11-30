@@ -39,6 +39,7 @@ def build_live_events(session: Session, wrong: Optional[Set[int]] = None,
             "peak_g": e.peak_accel_g,
             "peak_dps": e.peak_gyro_dps,
             "confidence": e.confidence,
+            "angle": e.impact_angle_deg,  # None for older firmware
             "wrong": idx in wrong,
             "truth": truth.get(idx),  # None = not labeled yet
         })

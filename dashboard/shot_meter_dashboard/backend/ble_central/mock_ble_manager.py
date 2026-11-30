@@ -222,7 +222,8 @@ class MockBLEManager(BaseBLEManager):
                 cls = [c for c in EventClass if c != EventClass.UNKNOWN][(t // self.event_every) % 4]
                 self._send(Stream.EVENT, lambda seq: encode_event(
                     cls, seq, ts, peak_accel_centi_g=1500 + (t % 7) * 50,
-                    peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50)))
+                    peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50),
+                    impact_angle_deg=12 + (t % 9) if cls == EventClass.KICK else 35 + (t % 20)))
 
         if self._raw_on:
             n = self.raw_samples_per_batch

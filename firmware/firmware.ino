@@ -244,6 +244,8 @@ void loop()
         eventFields.peakAccelCg = (uint16_t)min(detected.peakAccelG * 100.0f + 0.5f, 3000.0f);  // spec caps at 30 g
         eventFields.peakGyroDps = (uint16_t)min(detected.peakGyroDps + 0.5f, 65535.0f);
         eventFields.confidence = (uint8_t)min(detected.confidence * 100.0f + 0.5f, 100.0f);  // detector gives 0 to 1, the packet wants 0 to 100
+        eventFields.impactAngleDeg = detected.impactAngleDeg < 0.0f ? packets::impactAngleUnknown
+                                                                    : (uint8_t)min(detected.impactAngleDeg + 0.5f, 90.0f);  // for the dashboard's mount check
 
         uint8_t buffer[packets::eventSize];
         packets::encodeEvent(eventFields, buffer);
@@ -253,12 +255,13 @@ void loop()
         }
         // a missed event shows up as a seq gap on the webpage
 
-        Serial.printf("event #%u class %u | %.1f g | %.0f dps | angle %.0f deg | conf %u | t %lu ms\n",
+        Serial.printf("event #%u class %u | %.1f g | %.0f dps | angle %.0f deg | kick score %.2f | conf %u | t %lu ms\n",
             (unsigned)eventFields.seq,
             (unsigned)eventFields.eventClass,
             detected.peakAccelG,
             detected.peakGyroDps,
             detected.impactAngleDeg,
+            detected.kickScore,
             (unsigned)eventFields.confidence,
             (unsigned long)eventFields.tMs);
     }

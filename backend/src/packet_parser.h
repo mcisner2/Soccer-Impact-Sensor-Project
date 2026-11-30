@@ -19,7 +19,9 @@ namespace parser
     constexpr uint8_t typeRaw = 0x04;
 
     constexpr size_t statusSize = 12;
-    constexpr size_t eventSize = 14;
+    constexpr size_t eventSize = 15;        // since 11/29: byte 14 = impact angle
+    constexpr size_t eventSizeLegacy = 14;  // older firmware, no angle
+    constexpr uint8_t impactAngleUnknown = 255;
     constexpr size_t telemetrySize = 20;
     constexpr size_t rawHeaderSize = 8;
     constexpr size_t rawSampleSize = 14;
@@ -43,6 +45,7 @@ namespace parser
         uint16_t peakGyroDps;
         uint8_t confidence;  // 0-100
         uint8_t flags;
+        uint8_t impactAngleDeg = impactAngleUnknown;  // 0-90 deg from head-on; 255 = not measured or legacy packet
     };
 
     struct TelemetryPacket

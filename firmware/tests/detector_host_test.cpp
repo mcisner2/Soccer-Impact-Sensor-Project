@@ -63,9 +63,13 @@ int main()
     const uint32_t kickAt = 6 * fs;
 
     // tests 1 to 14 check the original KICK / HARD_IMPACT rule, the same one the Python prototype has
+    // Tests 1 to 24 cover the peak/gyro/angle rules, with synthetic swings on one gyro axis; the kick score (test 25)
+    // would read that axis as shin twist, so it is switched off for them.
     DetectorParams legacy = DetectorParams::fromConfig();
     legacy.classifyPassTrap = false;
+    legacy.useKickScore = false;
     DetectorParams soft = DetectorParams::fromConfig();  // PASS/TRAP on with the soft floor lowered, so TRAP can happen at all
+    soft.useKickScore = false;
     soft.softMinPeakG = 2.5f;
 
     // 1. a clean kick and a clean hard impact
@@ -325,7 +329,7 @@ int main()
         auto a = run(newMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
         auto b = run(oldMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
         CHECK(a.size() == 1 && b.size() == 1 && fabsf(a[0].confidence - b[0].confidence) < 1e-6f, "HARD_IMPACT confidence is the same in both modes");
-        Detector k1;
+        Detector k1(soft);
         auto ek = run(k1, 10 * fs, { { kickAt, 8.6f, 1000.0f, 10 }, { 8 * fs, 17.0f, 1000.0f, 10 } });
         CHECK(ek.size() == 2 && ek[0].confidence < 0.45f && ek[1].confidence == 1.0f, "KICK confidence: low just above 8.5 g, 1.0 for a 17 g kick");
     }
@@ -426,6 +430,7 @@ int main()
             return out;
         };
         DetectorParams on = DetectorParams::fromConfig();
+        on.useKickScore = false;
         on.useImpactAngle = true;
         on.kickMaxAngleDeg = 27.0f;
         DetectorParams off = on;
@@ -454,6 +459,7 @@ int main()
     //     a plant with a swing still merges, a bump closer than detTrapKeepMinGapMs still merges, and switching it off merges
     {
         DetectorParams keepOn = DetectorParams::fromConfig();
+        keepOn.useKickScore = false;
         keepOn.keepTraps = true;
         keepOn.trapKeepMinGapMs = 600;
         DetectorParams keepOff = keepOn;
@@ -477,6 +483,66 @@ int main()
         auto ev5 = run(d5, 12 * fs, { { kickAt, 4.2f, 150.0f, 5 }, { kickAt + gap800, 4.0f, 180.0f, 5 } });
         CHECK(ev5.size() == 1 && ev5[0].eventClass == EventClass::trap && fabsf(ev5[0].peakAccelG - 4.2f) < 1e-3f,
               "two trap-like bumps 0.8 s apart: one TRAP (the taller), traps still merge with each other");
+    }
+
+    // 25. kick score (config::detUseKickScore): a head-on hit with a straight forward swing (gyro x) is a KICK; a hit
+    //     with a sideways part and the shin twisting (gyro y), like an inside-foot pass, is a PASS even at 12 g
+    {
+        // one impact of `peak` g at `angleDeg` from z towards x, gravity on y, swing held on each gyro axis for 100 ms before contact
+        auto touch = [&](const DetectorParams& params, float peak, float angleDeg, uint32_t at, float gx, float gy, float gz) {
+            Detector det(params);
+            float rad = angleDeg * 3.14159265f / 180.0f;
+            std::vector<DetectedEvent> out;
+            for (uint32_t i = 0; i < 10 * fs; i++)
+            {
+                ImuSample sample = {};
+                sample.tMs = i * 1000 / fs;
+                sample.accelG[1] = 1.0f;
+                int d = (int)i - (int)at;
+                if (d >= -2 && d <= 2)
+                {
+                    float k = d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : 0.5f);
+                    sample.accelG[0] = -peak * k * sinf(rad);
+                    sample.accelG[2] = -peak * k * cosf(rad);
+                }
+                if (d >= -24 && d <= -4)
+                {
+                    sample.gyroDps[0] = gx;
+                    sample.gyroDps[1] = gy;
+                    sample.gyroDps[2] = gz;
+                }
+                det.feed(sample);
+                DetectedEvent e;
+                while (det.popEvent(e)) out.push_back(e);
+            }
+            det.flush();
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+            return out;
+        };
+        DetectorParams sc = DetectorParams::fromConfig();
+        sc.useKickScore = true;
+        DetectorParams noScore = sc;
+        noScore.useKickScore = false;
+        noScore.useImpactAngle = false;
+
+        auto kick = touch(sc, 12.0f, 10.0f, kickAt, 800.0f, 100.0f, 200.0f);
+        CHECK(kick.size() == 1 && kick[0].eventClass == EventClass::kick && kick[0].kickScore > 0.0f,
+              "score: 12 g head-on, straight swing = KICK");
+        auto pass = touch(sc, 12.0f, 50.0f, kickAt, 400.0f, 900.0f, 500.0f);
+        CHECK(pass.size() == 1 && pass[0].eventClass == EventClass::pass && pass[0].kickScore < 0.0f,
+              "score: 12 g from the side with the shin twisting = PASS");
+        auto twist = touch(sc, 12.0f, 10.0f, kickAt, 400.0f, 1200.0f, 500.0f);
+        CHECK(twist.size() == 1 && twist[0].eventClass == EventClass::pass, "score: head-on but a strong shin twist = PASS");
+        auto off = touch(noScore, 12.0f, 50.0f, kickAt, 400.0f, 900.0f, 500.0f);
+        CHECK(off.size() == 1 && off[0].eventClass == EventClass::kick && isnan(off[0].kickScore),
+              "score off (and angle off): the same hit is a KICK by peak g alone");
+        auto early = touch(sc, 12.0f, 50.0f, 30, 400.0f, 900.0f, 500.0f);
+        CHECK(early.size() == 1 && isnan(early[0].kickScore), "first 0.27 s of a session: no score, falls back to the older rule");
+        auto soft4 = touch(sc, 4.8f, 10.0f, kickAt, 800.0f, 100.0f, 200.0f);  // about 3.9 g once gravity is taken off
+        CHECK(soft4.size() == 1 && soft4[0].eventClass == EventClass::pass && soft4[0].peakAccelG < 5.0f,
+              "score: a touch under 5 g is never a KICK (soft hits stay PASS/TRAP)");
+        CHECK(kick.size() == 1 && kick[0].confidence > 0.5f && pass.size() == 1, "score: a clear kick gets a high confidence");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

@@ -32,6 +32,12 @@
   td.mark { display: flex; gap: 6px; align-items: center; }
   button.ok { background: #2f6b3f; padding: 5px 10px; }
   #keys { padding: 0 16px 8px; font-size: 13px; color: #7f8c99; }
+  #mount { margin: 0 16px 10px; padding: 8px 12px; border-radius: 6px; background: #1b232b; border: 1px solid #2b3641;
+           font-size: 14px; color: #aab6c2; display: flex; flex-wrap: wrap; gap: 6px 24px; }
+  #mount b { color: #e6ebf0; font-variant-numeric: tabular-nums; }
+  #mount .ok { color: #8fd19e; }
+  #mount .warn { color: #f2d98a; }
+  #mount .bad { color: #f0b27a; font-weight: 600; }
   kbd { background: #1b232b; border: 1px solid #2b3641; border-radius: 4px; padding: 0 5px; font-size: 12px; color: #e6ebf0; }
   input[type=number] { background: #1b232b; color: #e6ebf0; border: 1px solid #2b3641; border-radius: 6px; padding: 4px 6px; width: 4.5em; }
   #empty { padding: 24px 16px; color: #7f8c99; }
@@ -76,6 +82,10 @@
   <label><input type="checkbox" id="showHidden" checked> Show hidden events (dimmed)</label>
   <label><input type="checkbox" id="onlyUnlabeled"> Only unlabeled events</label>
 </div>
+<div id="mount" title="Kicks hit the shin head-on, so their impact angle should be small. If the shin guard turns around the leg, kicks read a larger angle and start coming out as passes (the firmware's limit is 27 deg).">
+  <span>Mount check, first 3 hard hits (kick 3 times at the start): <b id="mountStart">waiting</b></span>
+  <span>Recent kicks, median of the last 5: <b id="mountRecent">--</b></span>
+</div>
 <div id="keys">
   Keys label the newest unlabeled event (blue edge):
   <kbd>Enter</kbd> correct as detected &nbsp; <kbd>K</kbd> kick &nbsp; <kbd>P</kbd> pass &nbsp; <kbd>T</kbd> trap &nbsp;
@@ -87,7 +97,7 @@
     <thead>
       <tr>
         <th>#</th><th>Clock time</th><th>Session time</th><th>Class</th>
-        <th>Peak g</th><th>Peak dps</th><th>Confidence</th><th>True class</th>
+        <th>Peak g</th><th>Peak dps</th><th>Angle</th><th>Confidence</th><th>True class</th>
       </tr>
     </thead>
     <tbody id="body"></tbody>
@@ -107,6 +117,8 @@
     sort: document.getElementById("sort"),
     onlyFlagged: document.getElementById("onlyFlagged"),
     onlyUnlabeled: document.getElementById("onlyUnlabeled"),
+    mountStart: document.getElementById("mountStart"),
+    mountRecent: document.getElementById("mountRecent"),
     labeled: document.getElementById("labeled"),
     accuracy: document.getElementById("accuracy"),
     accuracyFiltered: document.getElementById("accuracyFiltered"),
@@ -158,6 +170,48 @@
     for (let i = events.length - 1; i >= 0; i--) if (!events[i].truth) return events[i];
     return null;
   }
+  // Mount check. Kick angles were 2 to 26 deg with the shin guard in place and drifted towards the firmware's 27 deg
+  // limit when it turned on the leg (11/29 session 7: median 25 deg, half the kicks called PASS).
+  const MOUNT_OK_DEG = 15, MOUNT_WARN_DEG = 20, KICK_LIMIT_DEG = 27;
+  const HARD_G = 8.5, HARD_DPS = 400;  // same as the firmware's kick limits
+  function median(xs) {
+    const v = xs.slice().sort((a, b) => a - b);
+    const m = Math.floor(v.length / 2);
+    return v.length % 2 ? v[m] : (v[m - 1] + v[m]) / 2;
+  }
+  function verdict(deg) {
+    if (deg < MOUNT_OK_DEG) return ["ok", "OK"];
+    if (deg < MOUNT_WARN_DEG) return ["ok", "OK, watch it"];
+    if (deg < KICK_LIMIT_DEG) return ["warn", "shin guard may have turned: re-seat it"];
+    return ["bad", "shin guard has turned: kicks will read as passes, re-seat it"];
+  }
+  function showMount(el, list, need) {
+    el.className = "";
+    if (list.length < need) {
+      el.textContent = list.length ? "waiting (" + list.length + " of " + need + ")" : "waiting";
+      return;
+    }
+    const deg = median(list.map((e) => e.angle));
+    const [cls, word] = verdict(deg);
+    el.className = cls;
+    el.textContent = Math.round(deg) + "\u00b0 median, " + word;
+  }
+  function renderMount() {
+    const withAngle = events.filter((e) => e.angle !== null && e.angle !== undefined);
+    if (events.length && !withAngle.length) {
+      els.mountStart.className = "";
+      els.mountStart.textContent = "no angles (older firmware)";
+      els.mountRecent.textContent = "--";
+      return;
+    }
+    // warm-up: the first 3 hard swinging hits, unless someone labeled them as something other than a kick
+    const hard = withAngle.filter((e) => e.peak_g >= HARD_G && e.peak_dps >= HARD_DPS && (!e.truth || e.truth === "KICK"));
+    showMount(els.mountStart, hard.slice(0, 3), 3);
+    // during the session: kicks by label when labeled, otherwise as detected
+    const kicks = withAngle.filter((e) => (e.truth ? e.truth === "KICK" : e.name === "KICK"));
+    showMount(els.mountRecent, kicks.slice(-5), 3);
+  }
+
   function fmtRate(ok, n) { return n ? ok + "/" + n + " (" + Math.round(100 * ok / n) + "%)" : "--"; }
 
   function pad(n, width) { return String(n).padStart(width, "0"); }
@@ -215,6 +269,7 @@
     els.accuracy.textContent = fmtRate(lab.filter((e) => e.truth === e.name).length, lab.length);
     els.accuracyFiltered.textContent = fmtRate(labShown.filter((e) => e.truth === e.name).length, labShown.length);
     const next = newestUnlabeled();
+    renderMount();
 
     let rows = events.slice();
     if (els.onlyFlagged.checked) rows = rows.filter((e) => e.wrong);
@@ -233,6 +288,7 @@
       addCell(tr, e.name + " (" + e.class + ")", "name");
       addCell(tr, e.peak_g.toFixed(2) + " g");
       addCell(tr, e.peak_dps + " dps");
+      addCell(tr, e.angle === null || e.angle === undefined ? "--" : e.angle + "\u00b0");
       addCell(tr, e.confidence);
 
       const td = document.createElement("td");
@@ -269,10 +325,10 @@
     // every event is exported; "hidden" says whether the weak-pass filter hid it, "min_conf" is the cutoff in force
     const minConf = readMinConf();
     // "truth" is the class a person picked (empty = not labeled); "wrong" = truth differs from name, or an old-style mark
-    const header = ["idx", "seq", "clock", "t_ms", "class", "name", "peak_g", "peak_dps", "confidence", "wrong", "truth", "hidden", "min_conf"];
+    const header = ["idx", "seq", "clock", "t_ms", "class", "name", "peak_g", "peak_dps", "confidence", "impact_angle_deg", "wrong", "truth", "hidden", "min_conf"];
     const lines = [header.join(",")];
     for (const e of events) {
-      lines.push([e.idx, e.seq, e.clock, e.t_ms, e.class, e.name, e.peak_g, e.peak_dps, e.confidence, e.wrong ? 1 : 0, e.truth || "", isHidden(e) ? 1 : 0, minConf].join(","));
+      lines.push([e.idx, e.seq, e.clock, e.t_ms, e.class, e.name, e.peak_g, e.peak_dps, e.confidence, e.angle === null || e.angle === undefined ? "" : e.angle, e.wrong ? 1 : 0, e.truth || "", isHidden(e) ? 1 : 0, minConf].join(","));
     }
     const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv" });
     const url = URL.createObjectURL(blob);

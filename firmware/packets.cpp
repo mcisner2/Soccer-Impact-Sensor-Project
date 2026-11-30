@@ -44,6 +44,7 @@ namespace packets
         putU16(out + 10, in.peakGyroDps);
         out[12] = in.confidence;
         out[13] = in.flags;
+        out[14] = in.impactAngleDeg;
         return eventSize;
     }
 

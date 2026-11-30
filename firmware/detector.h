@@ -11,6 +11,8 @@
 // Peak acceleration decides kick vs pass, the gyro only says whether there was a swing at all.
 // With useImpactAngle on, a KICK also needs the impact to hit the shin head-on: the angle between the impact acceleration
 // (gravity removed) and the forward axis must be under kickMaxAngleDeg, otherwise it is a PASS (inside-foot contact).
+// With useKickScore on, KICK vs PASS for a strong swinging hit is decided by a weighted score instead (config.h,
+// "Kick score"): peak g, the forward and side parts of the impact, and the largest swing on each gyro axis.
 // With keepTraps on, the refractory period does not remove a peak that would be a TRAP (under minPeakG, gyro under
 // passGyroDps) when the stronger peak is at least trapKeepMinGapMs away: a trap right after a kick stays its own event.
 // With classifyPassTrap off it is the original rule: g >= kickGyroDps = KICK, otherwise HARD_IMPACT, floor 5 g.
@@ -22,6 +24,7 @@
 //    because "highest peak within the refractory period wins" cannot be decided any sooner.
 
 #pragma once
+#include <math.h>
 #include <stdint.h>
 #include <stddef.h>
 #include "sampler.h"
@@ -45,6 +48,7 @@ struct DetectedEvent
     float confidence = 0.0f;   // 0 to 1. Multiply by 100 for the spec's u8
     float thresholdG = 0.0f;   // threshold that was in force at the impact
     float impactAngleDeg = -1.0f;  // impact direction, 0 = straight along the forward axis, 90 = from the side. -1 = not enough history
+    float kickScore = NAN;         // above 0 = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
 };
 
 struct DetectorParams
@@ -59,6 +63,9 @@ struct DetectorParams
     float kickMinPeakG;      // classifyPassTrap on: a swing with a peak at or above this is a KICK
     float kickMinGyroDps;    // classifyPassTrap on: and the swing must be at least this fast
     bool useImpactAngle;     // classifyPassTrap on: and the impact angle must be under kickMaxAngleDeg
+    bool useKickScore;       // classifyPassTrap on: KICK vs PASS by the weighted score below (replaces the peak/angle rule)
+    float scoreWPeak, scoreWFwd, scoreWSide, scoreWGx, scoreWGy, scoreWGz, scoreBias;
+    uint32_t scoreSwingFromMs, scoreSwingToMs;
     bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
     uint32_t trapKeepMinGapMs;
     float kickMaxAngleDeg;
@@ -110,11 +117,14 @@ class Detector
         void pushEvent(const DetectedEvent& e);
         float impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
         float gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
+        bool impactVector(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx, float out[3]) const;
+        float kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, uint32_t lastIdx) const;
 
         DetectorParams cfg;
         float floorG;  // lowest threshold the detector will use
         uint32_t refractorySamples, gyroBeforeSamples, gyroAfterSamples, windowSamples, hopSamples;
         uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples, trapKeepMinGapSamples;
+        uint32_t scoreSwingFromSamples, scoreSwingToSamples;
 
         uint32_t count = 0;  // samples fed since reset(), index of the next sample
 
@@ -128,7 +138,8 @@ class Detector
         // history for the gyro window and timestamps, indexed by sample number modulo historySamples
         float gyroMag[historySamples];
         uint32_t timeMs[historySamples];
-        float accelHist[historySamples][3];  // raw accel vector (g), for the impact angle. 12 KB
+        float accelHist[historySamples][3];  // raw accel vector (g), for the impact angle and the kick score. 12 KB
+        float gyroHist[historySamples][3];   // calibrated gyro per axis (dps), for the kick score. 12 KB
 
         // local-maximum tracking (same rules as scipy's find_peaks, including flat tops)
         float prev = 0.0f;

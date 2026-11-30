@@ -41,8 +41,31 @@ def test_firmware_vector_event():
 
 def test_fixed_lengths_match_spec():
     assert len(encode_status(3, 0, 0, 4000, 200, 1)) == 12
-    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 14
+    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 15
     assert len(encode_telemetry(1, 1, 1, 0, 0, 0, 0, 0)) == 20
+
+
+# ---- event impact angle (byte 14, since 11/29) ----
+
+def test_event_carries_the_impact_angle():
+    p = parse(encode_event(1, 1, 1, 1000, 100, 50, impact_angle_deg=23))
+    assert p.impact_angle_deg == 23
+
+
+def test_unknown_angle_is_none():
+    assert parse(encode_event(1, 1, 1, 1000, 100, 50)).impact_angle_deg is None
+
+
+def test_older_14_byte_event_still_parses_without_an_angle():
+    legacy = struct.pack("<BBHIHHBB", 0x02, 3, 9, 5000, 1523, 640, 71, 0)
+    p = parse(legacy)
+    assert p.event_class_name == "PASS" and p.peak_accel_centi_g == 1523 and p.impact_angle_deg is None
+
+
+def test_angle_over_90_is_rejected():
+    bad = struct.pack("<BBHIHHBBB", 0x02, 1, 1, 1, 1000, 100, 50, 0, 120)
+    with pytest.raises(InvalidValue):
+        parse(bad)
 
 
 # ---- status flags ----
@@ -181,8 +204,8 @@ def test_empty_and_truncated_rejected_not_guessed():
         parse(b"")
     full = encode_event(1, 1, 1, 1000, 100, 50)
     with pytest.raises(TooShort) as e:
-        parse(full[:-1])
-    assert (e.value.expected, e.value.got) == (14, 13)
+        parse(full[:-2])  # 14 bytes would be a valid older-firmware event, so cut two
+    assert (e.value.expected, e.value.got) == (15, 13)
 
 
 def test_extra_bytes_rejected():
