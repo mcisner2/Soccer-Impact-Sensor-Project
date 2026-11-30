@@ -233,7 +233,7 @@ void loop()
         sensorBle::sendTelemetry(buffer, sizeof(buffer));
     }
 
-    // The detector settles each event about one refractory period (config::detRefractoryMs, 700 ms) after the impact and queues it (up to 16), so drain the queue here
+    // The detector settles each event about one refractory period (config::detRefractoryMs, 1250 ms) after the impact and queues it (up to 16), so drain the queue here
     DetectedEvent detected;
     while (detector.popEvent(detected))
     {

@@ -31,7 +31,7 @@ It detects kicks, passes, traps and hard impacts and streams them over Bluetooth
                                       # --raw-log to save every raw IMU sample to backend/raw_logs/
    ```
    Allow Bluetooth for your terminal app when macOS asks. Open http://localhost:8765, press **Calibrate**
-   with the sensor completely still (4 s), then **Start session**. Events arrive about 0.7 s after each touch.
+   with the sensor completely still (4 s), then **Start session**. Events arrive about 1.25 s after each touch.
 
 No hardware: `python server.py --mock --manual`.
 

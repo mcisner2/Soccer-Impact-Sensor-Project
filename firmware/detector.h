@@ -67,7 +67,7 @@ class Detector
     public:
         // Capacities. The constructor clamps the parameters to these.
         static constexpr size_t maxBaselineSamples = 1280;  // 5 s at up to 256 Hz
-        static constexpr size_t historySamples = 512;       // gyro/time history, 2.3 s at 220 Hz
+        static constexpr size_t historySamples = 1024;      // gyro/time history, 4.65 s at 220 Hz. Must exceed gyroBefore + 2 x refractory, or close peaks get resolved apart
         static constexpr size_t maxClusterPeaks = 16;       // peaks closer together than the refractory period
         static constexpr size_t eventQueueSize = 16;
 

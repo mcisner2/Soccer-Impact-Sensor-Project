@@ -174,7 +174,7 @@ The detector is streaming and uses fixed memory (about 15 KB, no heap). It is th
 - **Threshold:** a ring buffer holds `BASELINE_WINDOW_S` of dynamic-acceleration values. Once per `BASELINE_HOP_S` the threshold is set to `max(MIN_PEAK_G, median + K_MAD × 1.4826 × MAD)` of the window **before** that block. The first second uses `MIN_PEAK_G`.
 - **Peaks:** local maxima at or above the threshold. A flat top counts once, at its middle sample; the first and last sample of a session never count.
 - **Refractory rule:** among peaks closer together than `REFRACTORY_S`, the tallest wins and removes its close neighbours, then the next tallest still standing does the same. This is not first-come: a taller peak that arrives later replaces an earlier one.
-- **Latency:** because of the rule above, an event cannot be decided sooner than one refractory period after its peak, so events arrive about **700 ms** after the impact (v0.1 said 50 ms; 150 ms until 11/23). The event's `t_ms` is still the time of the peak. `flush()` decides immediately at session end.
+- **Latency:** because of the rule above, an event cannot be decided sooner than one refractory period after its peak, so events arrive about **1250 ms** after the impact (v0.1 said 50 ms; 150 ms until 11/23, 700 ms until 11/29). The event's `t_ms` is still the time of the peak. `flush()` decides immediately at session end.
 - **Classification (changed 11/23):** peak height decides KICK versus PASS, and the gyro only says whether there was a swing. The gyro value is the largest `‖gyro‖` from 150 ms before to 50 ms after the peak.
 
 | Peak height | Gyro ≥ 400 dps | 250 ≤ gyro < 400 dps | Gyro < 250 dps |
@@ -206,6 +206,8 @@ These come from synthetic data, so **treat them as starting points to retune on 
 | `SOFT_MIN_PEAK_G` | 3.5 | n/a | Floor for soft contacts. 5.0 turns the soft class off. Was 5.0 until 11/23 **[ASSUMPTION]** |
 
 Refractory 0.70 s (11/23): in the 11/22 field logs the gaps between consecutive events were 0.42, 0.43, 0.56 and 0.58 s (all four were a weak ringing peak next to a real hit) and then nothing until 1.08 s, so 0.70 s merges those four and keeps every other event. The cost: two real hits less than 0.7 s apart count once, and an event is reported about 0.7 s late. Gaps of 1.1 to 2.0 s that also looked like double counts are NOT merged; those are more likely mislabeled or separate touches.
+
+Refractory 1.25 s (11/29): in the second 11/29 live test, 3 of 11 events were plants or general movement, and two of them sat 1.05 s before a pass and 0.73 s after a kick, just outside 0.70 s. 1.25 s absorbs both into the real touch. Replaying peak g and gyro only: the 11/22 runs go from 89 of 108 surviving events correct to 89 of 106 (the two extra merges, R1K 30.8 s and R2K 63.7 s, were both flagged wrong and look like double counts), the 11/29 test goes from 8 of 11 to 8 of 9. The cost: two real touches less than 1.25 s apart (a trap then a pass, quick one-twos) count once as the taller one, and every event arrives about 1.25 s late. The detector's history buffer went from 512 to 1024 samples, because a cluster is force-decided once it is historySamples − gyroBefore − refractory samples old, which at 512 samples was under 1 s and would have kept 1.0 to 1.25 s pairs apart.
 
 Why the other values (synthetic data only; the refractory figures in this paragraph are from the original 0.15 s setting): in the stress test, a 0.30 s refractory period merged kicks less than 0.35 s apart, and 0.15 s did not. With 0.15 s and 650 dps, the detector found 98.3% of kicks (737 of 750) with no false detections on 30 fresh sessions at 220 Hz, and 97.7% at 200 Hz. On the synthetic sessions the adaptive part of the threshold never exceeded the 5 g floor, so the threshold was effectively fixed at 5 g there. The adaptive part is tested against Python on noisy sessions, but it has not been exercised on real data.
 
@@ -394,8 +396,8 @@ BLE disconnect mid-session: the device keeps recording. Events and telemetry are
 | §3.3 battery detail | thresholds only | added hysteresis, confirm reads, percentage curve | Matches `config.h` |
 | §4 structs | no spread fields | `gyro_std_dps`, `accel_mag_std_g`, `threshold_g`; confidence as 0 to 1 in code | New calibration and detector modules |
 | §5.1 API | C-style, int status returns | C++ namespace as built, plus check order and limitation | Matches `calibration.h` |
-| §5.2 detector | emit when a peak passes the threshold, 50 ms latency | tallest peak in the refractory window wins, ~700 ms latency (150 ms before 11/23), causal threshold | C++ port |
-| §5.3 parameters | refractory 0.30 s, gate 500 dps | refractory 0.15 s (0.70 s from 11/23), gate 650 dps; added PASS/TRAP parameters | Grid search and stress tests on synthetic data |
+| §5.2 detector | emit when a peak passes the threshold, 50 ms latency | tallest peak in the refractory window wins, ~1250 ms latency (150 ms before 11/23, 700 ms before 11/29), causal threshold | C++ port |
+| §5.3 parameters | refractory 0.30 s, gate 500 dps | refractory 0.15 s (0.70 s from 11/23, 1.25 s from 11/29), gate 650 dps; added PASS/TRAP parameters | Grid search and stress tests on synthetic data |
 | §4, §5.2, §6.3 classes | KICK, HARD_IMPACT | added PASS (3) and TRAP (4) on 11/9; on 11/23 KICK vs PASS decided by peak g (8.5 g), soft floor 3.5 g | C++ detector change; 112 labeled field events |
 | §5.1 stillness limits | accel std 0.05 g, gyro std 0.5 dps | 0.10 g and 5 dps at start; re-zero keeps 0.05 g and 0.5 dps | Field report that calibration rejected small movement; 0 of 414 windows passed 0.5 dps |
 | §6 UUIDs and MTU | placeholders, MTU 185 | real UUIDs, MTU up to 247 | Matches `bleIds.h` and the BLE code |

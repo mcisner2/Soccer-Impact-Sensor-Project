@@ -78,7 +78,7 @@ namespace config
     // Peak detector, spec 5.2/5.3. Tuned on synthetic data only [ASSUMPTION], retune on real kicks.
     constexpr float detKMad = 8.0f;                  // threshold = median + K * 1.4826 * MAD of recent dynamic accel
     constexpr float detMinPeakG = 5.0f;              // floor under the threshold. On synthetic data the adaptive term never beats it
-    constexpr uint32_t detRefractoryMs = 700;        // peaks closer than this: only the tallest is kept. Widened from 150 on 11/23: 11/22 field runs had double counts 0.42 to 0.58 s apart
+    constexpr uint32_t detRefractoryMs = 1250;       // peaks closer than this: only the tallest is kept. 150 -> 700 on 11/23 (11/22 double counts 0.42 to 0.58 s apart), 700 -> 1250 on 11/29 (live test: plant steps 1.05 s before and 0.73 s after a touch). Above ~1300 needs a bigger Detector::historySamples
     constexpr float detKickGyroDps = 650.0f;         // old rule only (detClassifyPassTrap false): gyro peak near the impact needed to call it a KICK
     // PASS and TRAP. Rough physical guesses [ASSUMPTION], no real pass or trap data exists yet, only the rules are tested
     constexpr bool detClassifyPassTrap = true;       // false = only KICK and HARD_IMPACT, exactly as the Python prototype

@@ -229,8 +229,8 @@ int main()
     {
         Detector det(legacy);
         std::vector<Spike> many;
-        for (uint32_t k = 0; k < 20; k++) many.push_back({ 2 * fs + k * fs, 9.0f, 1000.0f, 5 });  // 1 s apart, wider than the refractory period
-        std::vector<float> acc(26 * fs, 0.0f);
+        for (uint32_t k = 0; k < 20; k++) many.push_back({ 2 * fs + k * 2 * fs, 9.0f, 1000.0f, 5 });  // 2 s apart, wider than the refractory period
+        std::vector<float> acc(46 * fs, 0.0f);
         for (const Spike& s : many) acc[s.index] = s.accelG;
         for (uint32_t i = 0; i < acc.size(); i++)
         {
@@ -357,8 +357,9 @@ int main()
         CHECK(det.currentThresholdG() > 10.0f && det.eventsWaiting() == 0, "vibrating baseline: threshold well above the soft floor, no TRAP from a 6 g blip");
     }
 
-    // 22. the double counts seen in the 11/22 field runs: ringing 0.42 to 0.58 s after a real hit must merge, a real
-    //     second hit 1.08 s later must not (gaps measured from the logs: nothing real fell between 0.58 s and 1.08 s)
+    // 22. the double counts seen in the 11/22 field runs: ringing 0.42 to 0.58 s after a real hit must merge.
+    //     Since 11/29 the refractory period is 1.25 s, so the 1.08 s pair from the logs (R1K 30.8 s, flagged wrong) merges too,
+    //     and a second hit just past the refractory period stays its own event.
     {
         for (uint32_t gapMs : { 420u, 430u, 560u, 580u })
         {
@@ -368,20 +369,29 @@ int main()
             CHECK(ev.size() == 1 && fabsf(ev[0].peakAccelG - 10.8f) < 1e-3f, "field double count: two peaks under 0.6 s apart are one event (the taller)");
         }
         Detector det2(soft);
-        uint32_t gap2 = 1080 * fs / 1000;
+        uint32_t gap2 = refractory + 20;
         auto ev2 = run(det2, 12 * fs, { { kickAt, 13.9f, 690.0f, 10 }, { kickAt + gap2, 7.0f, 380.0f, 10 } });
-        CHECK(ev2.size() == 2, "two hits 1.08 s apart stay two events");
+        CHECK(ev2.size() == 2, "two hits just past the refractory period stay two events");
+        Detector det3(soft);
+        uint32_t gap3 = 1080 * fs / 1000;
+        auto ev3 = run(det3, 12 * fs, { { kickAt, 13.9f, 690.0f, 10 }, { kickAt + gap3, 7.0f, 380.0f, 10 } });
+        CHECK(ev3.size() == 1 && fabsf(ev3[0].peakAccelG - 13.9f) < 1e-3f, "the 1.08 s field pair merges into the taller hit");
     }
 
-    // 21. a soft peak right before a kick is the same event (the tallest wins), a soft peak 900 ms earlier (past the refractory period) is its own event
+    // 21. a soft peak right before a kick is the same event (the tallest wins), a soft peak past the refractory period is its own event,
+    //     and a plant step 1.1 s before a pass (seen in the 11/29 live test) is absorbed
     {
         Detector det(soft);
         auto ev = run(det, 10 * fs, { { kickAt - 20, 3.0f, 100.0f, 5 }, { kickAt, 12.0f, 1200.0f, 10 } });
         CHECK(ev.size() == 1 && ev[0].eventClass == EventClass::kick, "a 3 g bump 90 ms before a kick is absorbed by it");
         Detector det2(soft);
-        uint32_t gap = 900 * fs / 1000;
+        uint32_t gap = refractory + 40;
         auto ev2 = run(det2, 10 * fs, { { kickAt - gap, 3.0f, 100.0f, 5 }, { kickAt, 12.0f, 1200.0f, 10 } });
-        CHECK(ev2.size() == 2 && ev2[0].eventClass == EventClass::trap && ev2[1].eventClass == EventClass::kick, "900 ms apart: a TRAP, then a KICK, in time order");
+        CHECK(ev2.size() == 2 && ev2[0].eventClass == EventClass::trap && ev2[1].eventClass == EventClass::kick, "past the refractory period: a TRAP, then a KICK, in time order");
+        Detector det3(soft);
+        uint32_t gap3 = 1050 * fs / 1000;
+        auto ev3 = run(det3, 10 * fs, { { kickAt - gap3, 3.54f, 289.0f, 5 }, { kickAt, 5.62f, 563.0f, 10 } });
+        CHECK(ev3.size() == 1 && ev3[0].eventClass == EventClass::pass && fabsf(ev3[0].peakAccelG - 5.62f) < 1e-3f, "plant 1.05 s before a pass: one PASS event");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");
