@@ -7,7 +7,7 @@
 
 #define USE_MOCK_IMU 0      // 1 = fake data, 0 = real ICM-20649
 #define USE_MOCK_BATTERY 1  // 1 = simulated discharge, 0 = read the divider on pins::batteryAdc
-#define USE_MOCK_GPS 1      // 1 = fake NMEA text through the real parser, 0 = Serial1
+#define USE_MOCK_GPS 0      // 1 = fake NMEA text through the real parser, 0 = Serial1
 
 namespace config
 {
