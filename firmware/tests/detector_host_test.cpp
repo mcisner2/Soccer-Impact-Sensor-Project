@@ -543,6 +543,14 @@ int main()
         CHECK(soft4.size() == 1 && soft4[0].eventClass == EventClass::pass && soft4[0].peakAccelG < 5.0f,
               "score: a touch under 5 g is never a KICK (soft hits stay PASS/TRAP)");
         CHECK(kick.size() == 1 && kick[0].confidence > 0.5f && pass.size() == 1, "score: a clear kick gets a high confidence");
+        // the cutoff: the same hit flips from KICK to PASS when the cutoff is raised past its score
+        DetectorParams high = sc;
+        high.scoreCutoff = kick.size() == 1 ? kick[0].kickScore + 0.5f : 100.0f;
+        auto flipped = touch(high, 12.0f, 10.0f, kickAt, 800.0f, 100.0f, 200.0f);
+        CHECK(flipped.size() == 1 && flipped[0].eventClass == EventClass::pass, "score: a hit scoring under the cutoff is a PASS");
+        DetectorParams zero = sc;
+        zero.scoreCutoff = 0.0f;
+        CHECK(config::detScoreCutoff == 1.0f && zero.scoreCutoff == 0.0f, "score: shipped cutoff is 1.0, and it can be set per run");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

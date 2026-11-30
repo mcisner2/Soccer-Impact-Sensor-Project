@@ -58,6 +58,7 @@ DetectorParams DetectorParams::fromConfig()
     p.scoreWGy = config::detScoreWGy;
     p.scoreWGz = config::detScoreWGz;
     p.scoreBias = config::detScoreBias;
+    p.scoreCutoff = config::detScoreCutoff;
     p.scoreSwingFromMs = config::detScoreSwingFromMs;
     p.scoreSwingToMs = config::detScoreSwingToMs;
     p.keepTraps = config::detKeepTraps;
@@ -315,7 +316,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
                 bool kick;
                 if (!isnan(score))
                 {
-                    kick = score > 0.0f;
+                    kick = score > cfg.scoreCutoff;
                 }
                 else
                 {
@@ -353,7 +354,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
             // new rule: how far past the kick peak limit. old rule: how far past the kick gyro gate
             if (!isnan(score))
             {
-                conf += 0.5f * tanhf(0.5f * score);  // score margin: 0 at the kick/pass boundary, towards 0.5 far above it
+                conf += 0.5f * tanhf(0.5f * (score - cfg.scoreCutoff));  // margin over the cutoff: 0 at the boundary, towards 0.5 far above it
             }
             else
             {

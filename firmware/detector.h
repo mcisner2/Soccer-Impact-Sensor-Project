@@ -48,7 +48,7 @@ struct DetectedEvent
     float confidence = 0.0f;   // 0 to 1. Multiply by 100 for the spec's u8
     float thresholdG = 0.0f;   // threshold that was in force at the impact
     float impactAngleDeg = -1.0f;  // impact direction, 0 = straight along the forward axis, 90 = from the side. -1 = not enough history
-    float kickScore = NAN;         // above 0 = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
+    float kickScore = NAN;         // above scoreCutoff = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
 };
 
 struct DetectorParams
@@ -65,6 +65,7 @@ struct DetectorParams
     bool useImpactAngle;     // classifyPassTrap on: and the impact angle must be under kickMaxAngleDeg
     bool useKickScore;       // classifyPassTrap on: KICK vs PASS by the weighted score below (replaces the peak/angle rule)
     float scoreWPeak, scoreWFwd, scoreWSide, scoreWGx, scoreWGy, scoreWGz, scoreBias;
+    float scoreCutoff;       // KICK when the score is above this
     uint32_t scoreSwingFromMs, scoreSwingToMs;
     bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
     uint32_t trapKeepMinGapMs;

@@ -119,6 +119,10 @@ namespace config
     constexpr float detScoreWGy = -0.009896f;
     constexpr float detScoreWGz = -0.007135f;
     constexpr float detScoreBias = -3.566428f;
+    // KICK when the score is above this. 0 = the logistic fit's own boundary (11/29 player). 1.0 since 11/30: a second
+    // player's 6 known passes scored up to 0.88 and their 5 known kicks 2.1+, and 1.0 costs the 11/29 player 2 of 147
+    // touches (held out per session). Players differ: tune per player once a warm-up exists. [ASSUMPTION] 11 touches
+    constexpr float detScoreCutoff = 1.0f;
     constexpr uint32_t detScoreSwingFromMs = 150;    // swing window for gx/gy/gz: from this long before contact ...
     constexpr uint32_t detScoreSwingToMs = 10;       // ... to this long before it (contact itself excluded)
     constexpr uint32_t detGyroBeforeMs = 150;        // gyro window around the impact: the swing comes before ball contact
