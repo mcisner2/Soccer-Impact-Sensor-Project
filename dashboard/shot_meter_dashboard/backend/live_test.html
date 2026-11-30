@@ -18,19 +18,27 @@
   button.secondary { background: #34414e; }
   button.danger { background: #b04a2b; }
   button.small { padding: 3px 9px; font-size: 13px; }
-  button:hover { filter: brightness(1.15); }
+  button:disabled { opacity: 0.45; cursor: default; }
+  button:hover:not(:disabled) { filter: brightness(1.15); }
   select, input[type=text], textarea { background: #1b232b; color: #e6ebf0; border: 1px solid #2b3641; border-radius: 6px; padding: 4px 8px; font: inherit; font-size: 14px; }
+  select:disabled, input[type=text]:disabled { opacity: 0.55; }
   textarea { width: 100%; box-sizing: border-box; resize: vertical; }
   .panel { margin: 0 16px 8px; padding: 10px 12px; background: #1b232b; border: 1px solid #2b3641; border-radius: 8px; font-size: 14px; }
   .panel .row { display: flex; flex-wrap: wrap; gap: 8px 24px; align-items: center; margin-bottom: 8px; }
   #notice { display: none; margin: 0 16px 8px; padding: 8px 12px; border-radius: 6px; background: #3b3320; color: #f2d98a; font-size: 14px; }
-  #frozen { display: none; margin: 0 16px 8px; padding: 6px 12px; border-radius: 6px; background: #1d2f45; color: #9cc3ee; font-size: 13px; }
-  .wrap { overflow-x: auto; }
+  #notice.ok { background: #12351f; color: #9be3b4; }
+  #frozen { display: none; margin: 0 16px 8px; padding: 8px 12px; border-radius: 6px; border: 1px solid #e5484d;
+            background: #5a1d1d; color: #ffc2c2; font-size: 14px; font-weight: 600; }
+  #legend { margin: 0 16px 8px; font-size: 12px; color: #7f8c99; }
+  .wrap { overflow-x: auto; border: 2px solid transparent; border-radius: 6px; }
+  .wrap.frozen { border-color: #e5484d; }
   table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
   th, td { text-align: left; padding: 5px 10px; border-bottom: 1px solid #222c35; white-space: nowrap; }
   th { position: sticky; top: 0; background: #1b232b; color: #aab6c2; font-weight: 600; z-index: 1; }
   td.comment { min-width: 260px; }
   td.comment input { width: 100%; box-sizing: border-box; }
+  .markcell { display: flex; gap: 6px; align-items: center; color: #8d99a6; }
+  .markcell input[type=checkbox] { width: 16px; height: 16px; cursor: pointer; }
   tr.raw td { color: #6f7c89; }
   tr.event td { background: #15263a; color: #e6ebf0; }
   tr.event td:first-child { border-left: 4px solid #3b82c4; }
@@ -38,6 +46,7 @@
   tr.mark td:first-child { border-left: 4px solid #26a69a; }
   tr.wrong td { background: #3a2a1a; color: #f0b27a; }
   tr.wrong td.name { text-decoration: line-through; }
+  tr.fresh td { box-shadow: inset 0 2px 0 #ffd166, inset 0 -2px 0 #ffd166; }
   #empty { padding: 24px 16px; color: #7f8c99; }
 </style>
 </head>
@@ -73,14 +82,6 @@
 </div>
 
 <div class="options">
-  <label>Marking as
-    <select id="markClass">
-      <option value="1">Kick</option>
-      <option value="2">Hard impact</option>
-      <option value="3">Pass</option>
-      <option value="4">Trap</option>
-    </select>
-  </label>
   <label>Raw data shown
     <select id="window">
       <option value="30">last 30 s</option>
@@ -98,6 +99,8 @@
   <label><input type="checkbox" id="onlyMarked"> Only marked rows (wrong events and missed events)</label>
 </div>
 
+<div id="legend">Blue: detected events. Amber: marked wrong. Teal: missed events you marked. Gray: raw readings (the peak of each 100 ms). Yellow outline: just changed. To mark a missed event, pick its type and tick the box on the raw row. While the pointer is over the table nothing moves, so you can click; new rows wait until you move away (the red bar counts new events).</div>
+
 <div id="frozen"></div>
 
 <div class="wrap" id="wrap">
@@ -110,10 +113,17 @@
     </thead>
     <tbody id="body"></tbody>
   </table>
-  <div id="empty">Nothing yet. Calibrate, then start a session.</div>
+  <div id="empty">Nothing yet. Calibrate, wait for READY, then start a session.</div>
 </div>
 
 <script>
+  const BUCKET_MS = 100;            // one raw row per 100 ms (must match the server)
+  const MARK_TOLERANCE_MS = 150;    // a mark this close to an event or another mark is a duplicate (must match the server)
+  const CLASS_LABELS = { 1: "Kick", 2: "Hard impact", 3: "Pass", 4: "Trap" };
+  const CLASS_NAMES = { 1: "KICK", 2: "HARD_IMPACT", 3: "PASS", 4: "TRAP" };
+  const FRESH_MS = 2500;            // how long a changed row keeps its yellow outline
+  const OP_TIMEOUT_MS = 3000;       // how long a change waits for the server to confirm it
+
   const els = {
     link: document.getElementById("link"),
     conn: document.getElementById("conn"),
@@ -128,7 +138,6 @@
     accuracy: document.getElementById("accuracy"),
     reviewed: document.getElementById("reviewed"),
     note: document.getElementById("note"),
-    markClass: document.getElementById("markClass"),
     window: document.getElementById("window"),
     sort: document.getElementById("sort"),
     showRaw: document.getElementById("showRaw"),
@@ -140,11 +149,17 @@
 
   let ws = null;
   let snap = null;
-  let stream = { events: [], marks: [], raw: [], session: null };
+  let stream = { events: [], marks: [], raw: [], session: null };   // the latest data from the server
+  let held = null;       // a copy of everything the table keeps showing while it is held still
+  let ops = [];          // changes you made that the server has not confirmed yet, shown right away
+  const queuedComments = new Map();   // mark time -> comment typed before the server confirmed the mark
+  const fresh = new Map();            // rows that just changed -> when their outline ends
+  const local = { note: null, reviewed: null };
+  let lastMarkClass = 1;
   let paused = false;    // the Pause button
   let editing = false;   // a comment box has focus
+  let selecting = false; // an event-type dropdown has focus
   let hovering = false;  // the pointer is over the table
-  let pending = false;   // new data arrived while the table was frozen
   let noticeTimer = null;
 
   function pad(n, width) { return String(n).padStart(width, "0"); }
@@ -163,10 +178,37 @@
     return parts.length > 1 ? parts[1] : String(iso);
   }
 
+  // wall-clock time of a session time, for a row the server has not sent yet
+  function clockFor(tMs) {
+    const start = stream.session ? new Date(stream.session.started_at) : null;
+    if (!start || isNaN(start.getTime())) return "";
+    const d = new Date(start.getTime() + tMs);
+    return pad(d.getHours(), 2) + ":" + pad(d.getMinutes(), 2) + ":" + pad(d.getSeconds(), 2) + "." + pad(d.getMilliseconds(), 3);
+  }
+
   function fmtPct(v) { return v === null || v === undefined ? "--" : Math.round(v * 100) + "%"; }
 
-  function showNotice(text) {
+  // same formula as compute_accuracy() in ble_central/live_events.py
+  function computeAccuracy(detected, wrong, missed, reviewed) {
+    const correct = detected - wrong;
+    const denom = correct + wrong + missed;
+    const ratio = (n, d) => (reviewed && d > 0 ? n / d : null);
+    return {
+      reviewed, detected, correct, wrong, missed,
+      accuracy: ratio(correct, denom),
+      precision: ratio(correct, detected),
+      recall: ratio(correct, correct + missed),
+    };
+  }
+
+  // keep showing what you just typed or ticked until the server catches up (or 3 s pass)
+  function guarded(entry, serverValue) {
+    return entry && Date.now() < entry.until && entry.value !== serverValue ? entry.value : serverValue;
+  }
+
+  function showNotice(text, kind) {
     els.notice.textContent = text;
+    els.notice.className = kind === "ok" ? "ok" : "";
     els.notice.style.display = "block";
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(() => { els.notice.style.display = "none"; }, 6000);
@@ -180,16 +222,135 @@
     }
   }
 
-  function isFrozen() { return paused || editing || hovering; }
+  // The data the table draws from: a frozen copy while the table is held, otherwise the latest from the server.
+  function baseData() { return held || stream; }
+
+  // ---- changes you made that are shown before the server confirms them ----
+
+  function addOp(op) {
+    op.at = Date.now();
+    ops.push(op);
+  }
+
+  function findMark(marks, op) {
+    return marks.find((x) => (op.id !== undefined && op.id !== null ? x.id === op.id : x.t_ms === op.t_ms));
+  }
+
+  // The same changes can be laid over any copy of the data, so they are safe to apply more than once.
+  function applyOps(base) {
+    const events = base.events.map((e) => ({ ...e }));
+    let marks = base.marks.map((m) => ({ ...m }));
+    for (const op of ops) {
+      if (op.type === "flag") {
+        const e = events.find((x) => x.idx === op.idx);
+        if (e) e.wrong = op.wrong;
+      } else if (op.type === "mark") {
+        if (!marks.some((m) => m.t_ms === op.t_ms)) {
+          // if the server has already confirmed it, use its row (it has the real id)
+          const real = stream.marks.find((m) => m.t_ms === op.t_ms);
+          marks.push(real ? { ...real } : {
+            id: null, pending: true, t_ms: op.t_ms, t_s: op.t_ms / 1000, clock: op.clock,
+            class: op.cls, name: CLASS_NAMES[op.cls], comment: "",
+          });
+        }
+      } else if (op.type === "unmark") {
+        marks = marks.filter((m) => m.id !== op.id);
+      } else if (op.type === "comment") {
+        if (op.target === "event") {
+          const e = events.find((x) => x.idx === op.id);
+          if (e) e.comment = op.text;
+        } else {
+          const m = findMark(marks, op);
+          if (m) m.comment = op.text;
+        }
+      }
+    }
+    marks.sort((a, b) => a.t_ms - b.t_ms);
+    return { events, marks, raw: base.raw };
+  }
+
+  // drop the changes the server has confirmed (or that timed out)
+  function pruneOps() {
+    const base = baseData();
+    const now = Date.now();
+    ops = ops.filter((op) => {
+      if (!held && now - op.at > OP_TIMEOUT_MS) return false;
+      if (op.type === "flag") {
+        const e = base.events.find((x) => x.idx === op.idx);
+        return !!e && e.wrong !== op.wrong;
+      }
+      if (op.type === "mark") return !base.marks.some((m) => m.t_ms === op.t_ms);
+      if (op.type === "unmark") return base.marks.some((m) => m.id === op.id);
+      if (op.type === "comment") {
+        if (op.target === "event") {
+          const e = base.events.find((x) => x.idx === op.id);
+          return !!e && e.comment !== op.text;
+        }
+        const m = findMark(base.marks, op);
+        return !m || m.comment !== op.text;   // not there yet: keep showing it until the server has the mark
+      }
+      return false;
+    });
+  }
+
+  // a comment typed on a mark before the server confirmed the mark is sent once it has
+  function flushQueuedComments() {
+    for (const [t, text] of queuedComments) {
+      const m = stream.marks.find((x) => x.t_ms === t);
+      if (m) {
+        send({ cmd: "set_comment", target: "mark", id: m.id, text });
+        queuedComments.delete(t);
+      }
+    }
+  }
+
+  // ---- holding the table still ----
+
+  // The table is held while paused, while a comment is being typed, while an event type is being picked, and
+  // while the pointer is over it. A redraw would move rows under the pointer, wipe a comment box mid-typing,
+  // or close an open dropdown.
+  function syncHold() {
+    const hold = paused || editing || selecting || hovering;
+    if (hold && !held) {
+      held = stream;
+    } else if (!hold && held) {
+      held = null;
+      pruneOps();
+      renderHeader();
+      renderTable();
+    }
+  }
+
+  // Works out what is really focused or under the pointer, so a hold that got stuck is corrected.
+  function recomputeFocus() {
+    const a = document.activeElement;
+    const inBody = !!a && els.body.contains(a);
+    editing = inBody && a.tagName === "INPUT" && a.type === "text";
+    selecting = inBody && a.tagName === "SELECT";
+    hovering = els.wrap.matches(":hover");
+    syncHold();
+    updateFrozenBanner();
+  }
+
+  function waitingText() {
+    if (!held) return "";
+    const n = Math.max(0, stream.events.length - held.events.length);
+    return n > 0 ? " " + n + " new event" + (n === 1 ? "" : "s") + " waiting." : "";
+  }
 
   function updateFrozenBanner() {
     let why = "";
-    if (paused) why = "Display paused. Data keeps arriving; press Resume to catch up.";
-    else if (editing) why = "Display held while you type a comment.";
-    else if (hovering) why = "Display held while the pointer is over the table, so rows stay put for clicking.";
+    if (paused) why = "PAUSED: the table is not updating. Data keeps arriving; press Resume to catch up.";
+    else if (editing) why = "TABLE HELD while you type a comment. It updates when you click away.";
+    else if (selecting) why = "TABLE HELD while you pick an event type. It updates when you click away.";
+    else if (hovering) why = "TABLE HELD while the pointer is over it, so rows stay put for clicking. Move the pointer away to catch up.";
+    if (why) why += waitingText();
     els.frozen.textContent = why;
     els.frozen.style.display = why ? "block" : "none";
+    els.wrap.classList.toggle("frozen", !!why);
   }
+
+  // ---- drawing ----
 
   function renderHeader() {
     if (snap) {
@@ -199,17 +360,27 @@
     }
     const s = stream.session;
     if (!s) return;
-    const a = s.accuracy;
+
+    // the counts always use the latest data, even while the table is held
+    const v = applyOps(stream);
+    const detected = v.events.length;
+    const wrong = v.events.filter((e) => e.wrong).length;
+    const missed = v.marks.length;
+    const reviewed = guarded(local.reviewed, !!s.reviewed);
+    const a = computeAccuracy(detected, wrong, missed, reviewed);
+
     els.nDetected.textContent = a.detected;
     els.nWrong.textContent = a.wrong;
     els.nMissed.textContent = a.missed;
-    if (!a.reviewed || a.accuracy === null) {
+    if (!reviewed) {
       els.accuracy.textContent = "not reviewed";
+    } else if (a.accuracy === null) {
+      els.accuracy.textContent = "--";
     } else {
       els.accuracy.textContent = fmtPct(a.accuracy) + " (precision " + fmtPct(a.precision) + ", recall " + fmtPct(a.recall) + ")";
     }
-    if (document.activeElement !== els.note) els.note.value = s.note || "";
-    if (document.activeElement !== els.reviewed) els.reviewed.checked = !!s.reviewed;
+    els.reviewed.checked = reviewed;
+    if (document.activeElement !== els.note) els.note.value = guarded(local.note, s.note || "");
   }
 
   function addCell(tr, text, className) {
@@ -218,6 +389,22 @@
     if (className) td.className = className;
     tr.appendChild(td);
     return td;
+  }
+
+  function saveComment(kind, d, raw) {
+    const text = raw.trim().slice(0, 500);
+    if (kind === "event") {
+      addOp({ type: "comment", target: "event", id: d.idx, text });
+      send({ cmd: "set_comment", target: "event", id: d.idx, text });
+    } else if (d.id === null || d.id === undefined) {
+      // the mark was made a moment ago and the server has not confirmed it yet: keep the comment, send it then
+      addOp({ type: "comment", target: "mark", t_ms: d.t_ms, text });
+      queuedComments.set(d.t_ms, text);
+    } else {
+      addOp({ type: "comment", target: "mark", id: d.id, text });
+      send({ cmd: "set_comment", target: "mark", id: d.id, text });
+    }
+    showNotice("Comment saved", "ok");
   }
 
   function commentCell(kind, d) {
@@ -229,30 +416,78 @@
     input.placeholder = "What it was, outside effects...";
     input.value = d.comment || "";
     input.addEventListener("keydown", (ev) => { if (ev.key === "Enter") input.blur(); });
-    input.addEventListener("change", () => {
-      d.comment = input.value;   // show it right away, before the server sends it back
-      send({ cmd: "set_comment", target: kind, id: kind === "event" ? d.idx : d.id, text: input.value });
-    });
+    input.addEventListener("change", () => saveComment(kind, d, input.value));
     td.appendChild(input);
     return td;
   }
 
-  function actionButton(label, onClick) {
+  function buttonCell(label, onClick, disabled) {
     const td = document.createElement("td");
     const btn = document.createElement("button");
     btn.className = "secondary small";
     btn.textContent = label;
+    btn.disabled = !!disabled;
     btn.addEventListener("click", onClick);
     td.appendChild(btn);
     return td;
   }
 
+  function classSelect(value, disabled) {
+    const sel = document.createElement("select");
+    for (const c of [1, 2, 3, 4]) {
+      const o = document.createElement("option");
+      o.value = String(c);
+      o.textContent = CLASS_LABELS[c];
+      sel.appendChild(o);
+    }
+    sel.value = String(value);
+    sel.disabled = !!disabled;
+    sel.addEventListener("change", () => {
+      lastMarkClass = Number(sel.value);
+      sel.blur();
+    });
+    return sel;
+  }
+
+  // the mark that sits on a raw row (if any)
+  function markFor(bucket, view) {
+    return view.marks.find((m) => m.t_ms >= bucket.t_ms && m.t_ms < bucket.t_ms + BUCKET_MS);
+  }
+
+  // the checkbox, "as", and the type dropdown on a raw row
+  function markCell(bucket, existing) {
+    const td = document.createElement("td");
+    const box = document.createElement("div");
+    box.className = "markcell";
+
+    const cb = document.createElement("input");
+    cb.type = "checkbox";
+    cb.checked = !!existing;
+    cb.disabled = !!(existing && existing.pending);
+    cb.title = existing ? "Untick to remove this mark" : "Tick to mark this moment as an event the detector missed";
+
+    const sel = classSelect(existing ? existing.class : lastMarkClass, !!existing);
+
+    cb.addEventListener("change", () => {
+      if (cb.checked) markMoment(bucket, Number(sel.value));
+      else if (existing) removeMark(existing);
+    });
+
+    box.appendChild(cb);
+    box.appendChild(document.createTextNode("as"));
+    box.appendChild(sel);
+    td.appendChild(box);
+    return td;
+  }
+
   function renderTable() {
-    pending = false;
+    const view = applyOps(baseData());
+    const now = Date.now();
+
     const items = [];
-    if (els.showRaw.checked) for (const r of stream.raw) items.push({ kind: "raw", t: r.t_ms, rank: 0, d: r });
-    for (const e of stream.events) items.push({ kind: "event", t: e.t_ms, rank: 1, d: e });
-    for (const m of stream.marks) items.push({ kind: "mark", t: m.t_ms, rank: 2, d: m });
+    if (els.showRaw.checked) for (const r of view.raw) items.push({ kind: "raw", t: r.t_ms, rank: 0, d: r });
+    for (const e of view.events) items.push({ kind: "event", t: e.t_ms, rank: 1, d: e });
+    for (const m of view.marks) items.push({ kind: "mark", t: m.t_ms, rank: 2, d: m });
 
     let rows = items;
     if (els.onlyMarked.checked) rows = rows.filter((i) => i.kind === "mark" || (i.kind === "event" && i.d.wrong));
@@ -263,19 +498,29 @@
     for (const item of rows) {
       const d = item.d;
       const tr = document.createElement("tr");
-      tr.className = item.kind + (item.kind === "event" && d.wrong ? " wrong" : "");
+      let cls = item.kind + (item.kind === "event" && d.wrong ? " wrong" : "");
+      const freshKey = item.kind === "event" ? "event:" + d.idx
+        : item.kind === "mark" ? "mark:" + d.t_ms
+        : "raw:" + d.t_ms;
+      const until = fresh.get(freshKey) || 0;
+      if (until > now) {
+        cls += " fresh";
+        tr.dataset.freshUntil = String(until);
+      }
+      tr.className = cls;
 
       if (item.kind === "raw") {
+        const existing = markFor(d, view);
         addCell(tr, fmtSession(d.t_ms));
         addCell(tr, fmtClock(d.clock));
         addCell(tr, "raw");
         addCell(tr, d.peak_g.toFixed(2) + " g");
         addCell(tr, Math.round(d.peak_dps) + " dps");
         addCell(tr, "");
-        addCell(tr, "");
-        tr.appendChild(actionButton("Mark as event", () => {
-          send({ cmd: "mark_event", t_ms: d.peak_t_ms, cls: Number(els.markClass.value) });
-        }));
+        // a marked raw row carries the same comment box as its teal row
+        if (existing) tr.appendChild(commentCell("mark", existing));
+        else addCell(tr, "");
+        tr.appendChild(markCell(d, existing));
       } else if (item.kind === "event") {
         addCell(tr, fmtSession(d.t_ms));
         addCell(tr, fmtClock(d.clock));
@@ -284,9 +529,7 @@
         addCell(tr, d.peak_dps + " dps");
         addCell(tr, d.confidence);
         tr.appendChild(commentCell("event", d));
-        tr.appendChild(actionButton(d.wrong ? "Undo" : "Wrong", () => {
-          send({ cmd: d.wrong ? "unflag_event" : "flag_event", id: d.idx });
-        }));
+        tr.appendChild(buttonCell(d.wrong ? "Undo" : "Wrong", () => flagEvent(d, !d.wrong)));
       } else {
         addCell(tr, fmtSession(d.t_ms));
         addCell(tr, fmtClock(d.clock));
@@ -295,16 +538,61 @@
         addCell(tr, "--");
         addCell(tr, "--");
         tr.appendChild(commentCell("mark", d));
-        tr.appendChild(actionButton("Remove", () => send({ cmd: "unmark_event", id: d.id })));
+        tr.appendChild(buttonCell("Remove", () => removeMark(d), !!d.pending));
       }
       els.body.appendChild(tr);
     }
     els.empty.style.display = rows.length ? "none" : "block";
   }
 
-  function refresh() {
-    if (isFrozen()) { pending = true; } else { renderTable(); }
-    updateFrozenBanner();
+  function sweepFresh() {
+    const now = Date.now();
+    els.body.querySelectorAll("tr.fresh").forEach((tr) => {
+      if (Number(tr.dataset.freshUntil) <= now) tr.classList.remove("fresh");
+    });
+    for (const [key, until] of fresh) if (until <= now) fresh.delete(key);
+  }
+
+  // ---- your actions: shown at once, then sent to the server ----
+
+  function markMoment(bucket, cls) {
+    const t = bucket.peak_t_ms;
+    const view = applyOps(stream);
+    if (view.events.some((e) => Math.abs(e.t_ms - t) <= MARK_TOLERANCE_MS)) {
+      showNotice("The detector already has an event there");
+      renderTable();   // puts the checkbox back
+      return;
+    }
+    if (view.marks.some((m) => Math.abs(m.t_ms - t) <= MARK_TOLERANCE_MS)) {
+      showNotice("That moment is already marked");
+      renderTable();
+      return;
+    }
+    addOp({ type: "mark", t_ms: t, cls, clock: clockFor(t) });
+    fresh.set("mark:" + t, Date.now() + FRESH_MS);
+    fresh.set("raw:" + bucket.t_ms, Date.now() + FRESH_MS);
+    send({ cmd: "mark_event", t_ms: t, cls });
+    showNotice("Marked a missed " + CLASS_LABELS[cls] + " at " + fmtSession(t), "ok");
+    renderHeader();
+    renderTable();
+  }
+
+  function removeMark(m) {
+    if (m.id === null || m.id === undefined) return;
+    addOp({ type: "unmark", id: m.id });
+    send({ cmd: "unmark_event", id: m.id });
+    showNotice("Removed the mark at " + fmtSession(m.t_ms), "ok");
+    renderHeader();
+    renderTable();
+  }
+
+  function flagEvent(e, wrong) {
+    addOp({ type: "flag", idx: e.idx, wrong });
+    fresh.set("event:" + e.idx, Date.now() + FRESH_MS);
+    send({ cmd: wrong ? "flag_event" : "unflag_event", id: e.idx });
+    showNotice(wrong ? "Event #" + e.idx + " marked as wrongly flagged" : "Event #" + e.idx + " is no longer marked wrong", "ok");
+    renderHeader();
+    renderTable();
   }
 
   function csvCell(v) {
@@ -313,16 +601,18 @@
   }
 
   function downloadCsv() {
+    const view = applyOps(stream);
     const header = ["kind", "id", "seq", "clock", "t_ms", "class", "name", "peak_g", "peak_dps", "confidence", "wrong", "comment"];
     const lines = [header.join(",")];
-    for (const e of stream.events) {
+    for (const e of view.events) {
       lines.push([ "event", e.idx, e.seq, e.clock, e.t_ms, e.class, e.name, e.peak_g, e.peak_dps, e.confidence, e.wrong ? 1 : 0, e.comment ].map(csvCell).join(","));
     }
-    for (const m of stream.marks) {
+    for (const m of view.marks) {
       lines.push([ "mark", m.id, "", m.clock, m.t_ms, m.class, m.name, "", "", "", "", m.comment ].map(csvCell).join(","));
     }
-    if (stream.session && stream.session.note) {
-      lines.push([ "session_note", "", "", "", "", "", "", "", "", "", "", stream.session.note ].map(csvCell).join(","));
+    const note = guarded(local.note, stream.session ? stream.session.note : "");
+    if (note) {
+      lines.push([ "session_note", "", "", "", "", "", "", "", "", "", "", note ].map(csvCell).join(","));
     }
     const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv" });
     const url = URL.createObjectURL(blob);
@@ -345,9 +635,33 @@
     ws.onmessage = (m) => {
       let msg;
       try { msg = JSON.parse(m.data); } catch (err) { return; }
-      if (msg.type === "state") { snap = msg.data; renderHeader(); }
-      else if (msg.type === "live_stream") { stream = msg.data; renderHeader(); refresh(); }
-      else if (msg.type === "notice") { showNotice(String(msg.message)); }
+      if (msg.type === "state") {
+        snap = msg.data;
+        renderHeader();
+      } else if (msg.type === "live_stream") {
+        const previousStart = stream.session ? stream.session.started_at : null;
+        stream = msg.data;
+        // a new session: forget changes that belonged to the old one
+        if (stream.session && stream.session.started_at !== previousStart) {
+          ops = [];
+          queuedComments.clear();
+        }
+        flushQueuedComments();
+        recomputeFocus();   // also corrects a hold that got stuck
+        pruneOps();
+        renderHeader();     // the counts at the top always use the latest data
+        if (held) {         // table held: leave the rows alone, only update the "new events waiting" count
+          updateFrozenBanner();
+          return;
+        }
+        renderTable();
+      } else if (msg.type === "notice") {
+        // the server refused something (or has news): undo what was shown ahead of it
+        ops = [];
+        showNotice(String(msg.message));
+        renderHeader();
+        renderTable();
+      }
     };
     ws.onclose = () => {
       els.link.textContent = "offline, retrying...";
@@ -356,6 +670,8 @@
     ws.onerror = () => ws.close();
   }
 
+  // ---- wiring ----
+
   document.querySelectorAll("button[data-cmd]").forEach((b) => {
     b.addEventListener("click", () => send({ cmd: b.dataset.cmd }));
   });
@@ -363,32 +679,34 @@
   els.pause.addEventListener("click", () => {
     paused = !paused;
     els.pause.textContent = paused ? "Resume" : "Pause";
-    refresh();
+    syncHold();
+    updateFrozenBanner();
   });
   document.getElementById("csv").addEventListener("click", downloadCsv);
 
-  els.reviewed.addEventListener("change", () => send({ cmd: "set_reviewed", reviewed: els.reviewed.checked }));
-  els.note.addEventListener("change", () => send({ cmd: "set_comment", target: "session", text: els.note.value }));
+  els.reviewed.addEventListener("change", () => {
+    local.reviewed = { value: els.reviewed.checked, until: Date.now() + OP_TIMEOUT_MS };
+    send({ cmd: "set_reviewed", reviewed: els.reviewed.checked });
+    renderHeader();
+  });
+  els.note.addEventListener("change", () => {
+    const text = els.note.value.trim().slice(0, 2000);
+    local.note = { value: text, until: Date.now() + OP_TIMEOUT_MS };
+    send({ cmd: "set_comment", target: "session", text });
+    showNotice("Session note saved", "ok");
+  });
   els.window.addEventListener("change", () => send({ cmd: "set_raw_window", seconds: Number(els.window.value) }));
   els.sort.addEventListener("change", renderTable);
   els.showRaw.addEventListener("change", renderTable);
   els.onlyMarked.addEventListener("change", renderTable);
 
-  // Hold the table still while a comment is being typed or the pointer is over it. Rows move every
-  // 100 ms otherwise, and a re-draw would wipe a comment box in the middle of typing.
-  els.body.addEventListener("focusin", (ev) => { if (ev.target.tagName === "INPUT") { editing = true; updateFrozenBanner(); } });
-  els.body.addEventListener("focusout", () => {
-    editing = false;
-    updateFrozenBanner();
-    setTimeout(() => { if (pending && !isFrozen()) renderTable(); }, 400);
-  });
-  els.wrap.addEventListener("mouseenter", () => { hovering = true; updateFrozenBanner(); });
-  els.wrap.addEventListener("mouseleave", () => {
-    hovering = false;
-    updateFrozenBanner();
-    if (pending && !isFrozen()) renderTable();
-  });
+  els.body.addEventListener("focusin", recomputeFocus);
+  // a short delay, so a click on a button right after typing is not lost to a redraw
+  els.body.addEventListener("focusout", () => setTimeout(recomputeFocus, 300));
+  els.wrap.addEventListener("mouseenter", () => { hovering = true; syncHold(); updateFrozenBanner(); });
+  els.wrap.addEventListener("mouseleave", () => { hovering = false; syncHold(); updateFrozenBanner(); });
 
+  setInterval(sweepFresh, 400);
   connect();
 </script>
 </body>
