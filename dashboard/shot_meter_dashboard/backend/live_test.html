@@ -32,6 +32,14 @@
   td.mark { display: flex; gap: 6px; align-items: center; }
   button.ok { background: #2f6b3f; padding: 5px 10px; }
   #keys { padding: 0 16px 8px; font-size: 13px; color: #7f8c99; }
+  #marks { margin: 0 16px 10px; padding: 8px 12px; border-radius: 6px; background: #1b232b; border: 1px solid #2b3641;
+           font-size: 14px; color: #aab6c2; }
+  #marks .row { display: flex; flex-wrap: wrap; gap: 8px 16px; align-items: center; }
+  #marks button.mark { background: #6b4fb0; }
+  #marksList { margin-top: 6px; display: flex; flex-wrap: wrap; gap: 6px; }
+  .chip { background: #2b3641; border-radius: 12px; padding: 2px 4px 2px 10px; font-size: 13px; color: #e6ebf0;
+          display: inline-flex; gap: 6px; align-items: center; font-variant-numeric: tabular-nums; }
+  .chip button { padding: 0 6px; background: transparent; color: #aab6c2; font-size: 14px; }
   #mount { margin: 0 16px 10px; padding: 8px 12px; border-radius: 6px; background: #1b232b; border: 1px solid #2b3641;
            font-size: 14px; color: #aab6c2; display: flex; flex-wrap: wrap; gap: 6px 24px; }
   #mount b { color: #e6ebf0; font-variant-numeric: tabular-nums; }
@@ -86,10 +94,20 @@
   <span>Mount check, first 3 hard hits (kick 3 times at the start): <b id="mountStart">waiting</b></span>
   <span>Recent kicks, median of the last 5: <b id="mountRecent">--</b></span>
 </div>
+<div id="marks" title="For touches the detector does not report (most traps are under the 3.5 g floor). Press as the touch happens; the mark is matched to the raw log's nearest peak afterwards, so record with --raw-log.">
+  <div class="row">
+    <button class="mark" id="markBtn">Mark a touch now</button>
+    <label>as <select id="markClass"></select></label>
+    <span>Marks: <b id="markCount">0</b></span>
+    <button class="secondary" id="marksCsv">Download marks CSV</button>
+  </div>
+  <div id="marksList"></div>
+</div>
 <div id="keys">
   Keys label the newest unlabeled event (blue edge):
   <kbd>Enter</kbd> correct as detected &nbsp; <kbd>K</kbd> kick &nbsp; <kbd>P</kbd> pass &nbsp; <kbd>T</kbd> trap &nbsp;
-  <kbd>H</kbd> hard impact &nbsp; <kbd>M</kbd> plant / movement &nbsp; <kbd>N</kbd> not a touch &nbsp; <kbd>Backspace</kbd> clear the last label
+  <kbd>H</kbd> hard impact &nbsp; <kbd>M</kbd> plant / movement &nbsp; <kbd>N</kbd> not a touch &nbsp; <kbd>Backspace</kbd> clear the last label<br>
+  Touches with no event: <kbd>Space</kbd> mark a touch now as the class picked above &nbsp; <kbd>Shift</kbd>+<kbd>T</kbd> (or K, P, H, M, N) mark it as that class
 </div>
 
 <div class="wrap">
@@ -118,6 +136,11 @@
     onlyFlagged: document.getElementById("onlyFlagged"),
     onlyUnlabeled: document.getElementById("onlyUnlabeled"),
     mountStart: document.getElementById("mountStart"),
+    markBtn: document.getElementById("markBtn"),
+    markClass: document.getElementById("markClass"),
+    markCount: document.getElementById("markCount"),
+    marksCsv: document.getElementById("marksCsv"),
+    marksList: document.getElementById("marksList"),
     mountRecent: document.getElementById("mountRecent"),
     labeled: document.getElementById("labeled"),
     accuracy: document.getElementById("accuracy"),
@@ -153,7 +176,42 @@
     ["MOVEMENT", "Plant / movement", "m"], ["NOT_A_TOUCH", "Not a touch", "n"],
   ];
   const TRUTH_BY_KEY = Object.fromEntries(TRUTH.map(([v, , k]) => [k, v]));
-  let lastLabeled = [];  // event idx values labeled from the keyboard, newest last, for Backspace
+  let lastLabeled = [];
+  let marks = [];  // touch marks from the server: {id, t_ms, clock, truth}
+  const TRUTH_NAME = Object.fromEntries(TRUTH.map(([v, t]) => [v, t]));
+
+  function markTouch(truth) {
+    if (!ws || ws.readyState !== WebSocket.OPEN) { showNotice("Not connected to the server"); return; }
+    send({ cmd: "mark_touch", truth: truth });
+  }
+  function renderMarks() {
+    els.markCount.textContent = marks.length;
+    els.marksList.textContent = "";
+    for (const m of marks.slice().reverse()) {
+      const chip = document.createElement("span");
+      chip.className = "chip";
+      chip.textContent = fmtSession(m.t_ms) + " " + (TRUTH_NAME[m.truth] || m.truth);
+      const x = document.createElement("button");
+      x.textContent = "\u00d7";
+      x.title = "Remove this mark";
+      x.addEventListener("click", () => send({ cmd: "unmark_touch", id: m.id }));
+      chip.appendChild(x);
+      els.marksList.appendChild(chip);
+    }
+  }
+  function downloadMarksCsv() {
+    const lines = ["mark_id,clock,t_ms,truth"];
+    for (const m of marks) lines.push([m.id, m.clock, m.t_ms, m.truth].join(","));
+    const blob = new Blob([lines.join("\n") + "\n"], { type: "text/csv" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = "live_test_marks_" + new Date().toISOString().replace(/[:.]/g, "-") + ".csv";
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    URL.revokeObjectURL(url);
+  }  // event idx values labeled from the keyboard, newest last, for Backspace
 
   function label(idx, truth) {
     if (!ws || ws.readyState !== WebSocket.OPEN) { showNotice("Not connected to the server"); return; }
@@ -350,6 +408,7 @@
       try { msg = JSON.parse(m.data); } catch (err) { return; }
       if (msg.type === "state") { snap = msg.data; renderStatus(); }
       else if (msg.type === "live_events") { events = msg.data; renderTable(); }
+      else if (msg.type === "live_marks") { marks = msg.data; renderMarks(); }
       else if (msg.type === "notice") { showNotice(String(msg.message)); }
     };
     ws.onclose = () => {
@@ -367,11 +426,30 @@
   els.onlyFlagged.addEventListener("change", renderTable);
   els.showHidden.addEventListener("change", renderTable);
   els.onlyUnlabeled.addEventListener("change", renderTable);
+  for (const [value, text] of TRUTH) {
+    const o = document.createElement("option");
+    o.value = value;
+    o.textContent = text;
+    els.markClass.appendChild(o);
+  }
+  els.markClass.value = "TRAP";
+  els.markBtn.addEventListener("click", () => markTouch(els.markClass.value));
+  els.marksCsv.addEventListener("click", downloadMarksCsv);
   document.addEventListener("keydown", (ev) => {
     if (ev.metaKey || ev.ctrlKey || ev.altKey) return;
     const tag = ev.target && ev.target.tagName;
     if (tag === "INPUT" || tag === "SELECT" || tag === "TEXTAREA") return;
     const key = ev.key.toLowerCase();
+    // touch marks: Space = the class picked in the marks bar, Shift+letter = that class
+    if (key === " ") {
+      ev.preventDefault();
+      markTouch(els.markClass.value);
+      return;
+    }
+    if (ev.shiftKey) {
+      if (TRUTH_BY_KEY[key]) { ev.preventDefault(); markTouch(TRUTH_BY_KEY[key]); }
+      return;
+    }
     if (key === "backspace") {
       const idx = lastLabeled.pop();
       if (idx !== undefined) { label(idx, ""); ev.preventDefault(); }

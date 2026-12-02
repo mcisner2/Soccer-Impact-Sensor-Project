@@ -34,7 +34,7 @@ from aiohttp import WSMsgType, web
 
 from ble_central import BleakBLEManager, DashboardViewModel, MockBLEManager, NotConnectedError
 from ble_central.dashboard_state import build_snapshot
-from ble_central.live_events import TRUTH_CLASSES, EventLabels, build_live_events
+from ble_central.live_events import TRUTH_CLASSES, EventLabels, build_live_events, build_live_marks
 from ble_central.raw_logger import RawTextLogger
 from ble_central.session_db import SessionDatabase
 
@@ -50,7 +50,8 @@ STATE_READY, STATE_STOPPED = "READY", "STOPPED"
 
 # command name sent by the front end -> what to do
 COMMANDS = {"connect", "disconnect", "calibrate", "recalibrate", "start_session", "stop_session", "new_session",
-            "discard_session", "flag_event", "unflag_event", "label_event"}
+            "discard_session", "flag_event", "unflag_event", "label_event",
+            "mark_touch", "unmark_touch"}
 
 
 def _origin_allowed(request: web.Request) -> bool:
@@ -69,8 +70,9 @@ def _save_finished_session(vm: DashboardViewModel, archive: Optional[SessionData
         return None
     wrong = set(labels.wrong_set(vm.session)) if labels is not None else None
     truth = dict(labels.truth_map(vm.session)) if labels is not None else None
+    marks = list(labels.marks(vm.session)) if labels is not None else None
     saved_id = archive.save_once(vm.session, build_snapshot(vm), live_test=live_test, wrong_events=wrong,
-                                 truth_events=truth)
+                                 truth_events=truth, touch_marks=marks)
     return "Session saved" if saved_id is not None else None
 
 
@@ -136,6 +138,22 @@ async def run_command(vm: DashboardViewModel, name: str, archive: Optional[Sessi
                 return f"Unknown class: {truth!r}"
             if not labels.set_truth(vm.session, arg, truth):
                 return "That event is no longer in this session"
+        elif name == "mark_touch":
+            # Live-test mode only: "a touch just happened" with its true class, for touches the detector missed.
+            if not live_test or labels is None:
+                return "Start the server with --live-test to mark touches"
+            if getattr(vm, "device_state_name", None) != "RECORDING":
+                return "Start a session first: marks are timed from the session start"
+            if truth not in TRUTH_CLASSES:
+                return f"Unknown class: {truth!r}"
+            labels.add_mark(vm.session, truth)
+        elif name == "unmark_touch":
+            if not live_test or labels is None:
+                return "Start the server with --live-test to mark touches"
+            if isinstance(arg, bool) or not isinstance(arg, int):
+                return "Pick a mark to remove"
+            if not labels.remove_mark(vm.session, arg):
+                return "That mark is already gone"
     except NotConnectedError:
         return "Not connected to the sensor yet"
     return None
@@ -171,8 +189,12 @@ async def ws_handler(request: web.Request) -> web.WebSocketResponse:
                 session = vm.session
                 wrong = labels.wrong_set(session)
                 truth = labels.truth_map(session)
-                live_key = (id(session), len(session.events), frozenset(wrong), frozenset(truth.items()))
+                marks = labels.marks(session)
+                live_key = (id(session), len(session.events), frozenset(wrong), frozenset(truth.items()),
+                            tuple((m["id"], m["truth"]) for m in marks))
                 if live_key != last_live_key:
+                    await ws.send_str(json.dumps({"type": "live_marks", "data": build_live_marks(session, marks)},
+                                                 separators=(",", ":")))
                     await ws.send_str(json.dumps({"type": "live_events",
                                                   "data": build_live_events(session, wrong, truth)},
                                                  separators=(",", ":")))

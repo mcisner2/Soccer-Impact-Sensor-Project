@@ -41,6 +41,7 @@ No hardware: `python server.py --mock --manual`.
 cd firmware
 g++ -std=c++17 -Wall -Wextra -I. detector.cpp tests/detector_host_test.cpp -o det_test && ./det_test
 g++ -std=c++17 -Wall -Wextra -I. calibration.cpp tests/calibration_host_test.cpp -o cal_test && ./cal_test
+g++ -std=c++17 -Wall -Wextra -I. gpsParser.cpp tests/gps_parser_host_test.cpp -o gps_test && ./gps_test
 
 cd ../dashboard/shot_meter_dashboard/backend && python -m pytest
 

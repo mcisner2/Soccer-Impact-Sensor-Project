@@ -221,3 +221,67 @@ def test_true_classes_are_saved_with_the_session(tmp_path):
     with closing(sqlite3.connect(path)) as conn:
         rows = conn.execute("SELECT t_ms, wrong, truth FROM events ORDER BY t_ms").fetchall()
     assert rows == [(1000, 0, "KICK"), (2000, 1, "HARD_IMPACT"), (3000, 0, None)]
+
+
+# ---- touch marks (touches the detector may have missed) ----
+
+from datetime import timedelta  # noqa: E402
+
+from ble_central.live_events import build_live_marks  # noqa: E402
+
+
+def test_a_mark_is_timed_from_the_session_start():
+    s = session_with()
+    labels = EventLabels()
+    m = labels.add_mark(s, "TRAP", now=s.started_at + timedelta(seconds=12.345))
+    assert m["t_ms"] == 12345 and m["truth"] == "TRAP"
+    rows = build_live_marks(s, labels.marks(s))
+    assert rows == [{"id": 0, "t_ms": 12345, "clock": "2026-11-22T17:48:12.345", "truth": "TRAP"}]
+
+
+def test_marks_can_be_removed_and_unknown_classes_are_refused():
+    s = session_with()
+    labels = EventLabels()
+    a = labels.add_mark(s, "TRAP", now=s.started_at + timedelta(seconds=1))
+    labels.add_mark(s, "MOVEMENT", now=s.started_at + timedelta(seconds=2))
+    assert labels.add_mark(s, "BICYCLE_KICK") is None
+    assert labels.remove_mark(s, a["id"]) is True
+    assert labels.remove_mark(s, a["id"]) is False
+    assert [m["truth"] for m in labels.marks(s)] == ["MOVEMENT"]
+
+
+def test_a_new_session_starts_with_no_touch_marks():
+    labels = EventLabels()
+    first = session_with()
+    labels.add_mark(first, "TRAP")
+    assert labels.marks(session_with()) == []
+
+
+def test_mark_command_needs_a_recording_session():
+    s = session_with()
+    labels = EventLabels()
+    idle = SimpleNamespace(session=s, device_state_name="READY")
+    assert "Start a session" in asyncio.run(run_command(idle, "mark_touch", None, None, True, labels, None, "TRAP"))
+    rec = SimpleNamespace(session=s, device_state_name="RECORDING")
+    assert asyncio.run(run_command(rec, "mark_touch", None, None, True, labels, None, "TRAP")) is None
+    assert "Unknown class" in asyncio.run(run_command(rec, "mark_touch", None, None, True, labels, None, "X"))
+    assert "--live-test" in asyncio.run(run_command(rec, "mark_touch", None, None, False, None, None, "TRAP"))
+    mark_id = labels.marks(s)[0]["id"]
+    assert asyncio.run(run_command(rec, "unmark_touch", None, mark_id, True, labels)) is None
+    assert labels.marks(s) == []
+    assert "already gone" in asyncio.run(run_command(rec, "unmark_touch", None, mark_id, True, labels))
+
+
+def test_touch_marks_are_saved_with_the_session(tmp_path):
+    path = tmp_path / "s.db"
+    db = SessionDatabase(path)
+    s = session_with(ev(0, 1000))
+    db.save_session(s, summary(), live_test=True, touch_marks=[{"id": 0, "t_ms": 4200, "truth": "TRAP"}])
+    with closing(sqlite3.connect(path)) as conn:
+        assert conn.execute("SELECT t_ms, truth FROM touch_marks").fetchall() == [(4200, "TRAP")]
+
+
+def test_a_session_with_only_marks_is_still_saved(tmp_path):
+    db = SessionDatabase(tmp_path / "s.db")
+    assert db.save_once(session_with(), summary(), live_test=True,
+                        touch_marks=[{"id": 0, "t_ms": 500, "truth": "TRAP"}]) is not None

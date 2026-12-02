@@ -7,7 +7,8 @@ exist in data-collection mode).
 
 Live-test mode also tags the session (sessions.live_test) and keeps the events a person marked
 as wrongly flagged (events.wrong) and the true class picked for each event (events.truth, NULL = not
-labeled), so the labels can be used to tune the peak detector.
+labeled), so the labels can be used to tune the peak detector. Touch marks (touch_marks) are touches a person
+marked by hand, with their class, including ones the detector never reported.
 """
 from __future__ import annotations
 
@@ -45,6 +46,11 @@ CREATE TABLE IF NOT EXISTS events (
     wrong          INTEGER NOT NULL DEFAULT 0,
     truth          TEXT,
     impact_angle   INTEGER
+);
+CREATE TABLE IF NOT EXISTS touch_marks (
+    session_id     INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    t_ms           INTEGER NOT NULL,
+    truth          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS telemetry (
     session_id   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -91,7 +97,8 @@ class SessionDatabase:
     # --- writing ---
     def save_session(self, session: Session, summary: Dict[str, Any], live_test: bool = False,
                      wrong_events: Optional[Set[int]] = None,
-                     truth_events: Optional[Dict[int, str]] = None) -> int:
+                     truth_events: Optional[Dict[int, str]] = None,
+                     touch_marks: Optional[List[Dict[str, Any]]] = None) -> int:
         """Write one session (and its events / GPS readings) to disk. Returns the new session id.
 
         `summary` is the dict from build_snapshot(); its numbers are stored as-is so the
@@ -127,6 +134,10 @@ class SessionDatabase:
                 ],
             )
             conn.executemany(
+                "INSERT INTO touch_marks (session_id, t_ms, truth) VALUES (?, ?, ?)",
+                [(session_id, m["t_ms"], m["truth"]) for m in touch_marks or []],
+            )
+            conn.executemany(
                 "INSERT INTO telemetry (session_id, seq, t_ms, fix_quality, lat_e7, lon_e7, speed_cm_s,"
                 " satellites, hdop_x10) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
@@ -140,7 +151,8 @@ class SessionDatabase:
 
     def save_once(self, session: Session, summary: Dict[str, Any], live_test: bool = False,
                   wrong_events: Optional[Set[int]] = None,
-                  truth_events: Optional[Dict[int, str]] = None) -> Optional[int]:
+                  truth_events: Optional[Dict[int, str]] = None,
+                  touch_marks: Optional[List[Dict[str, Any]]] = None) -> Optional[int]:
         """Save this session unless it was already saved or has nothing in it.
 
         Pressing Stop twice must not create two copies, and a session with no events and no
@@ -149,10 +161,10 @@ class SessionDatabase:
         """
         if session is self._last_saved:
             return None
-        if not session.events and not session.telemetry:
+        if not session.events and not session.telemetry and not touch_marks:
             return None
         session_id = self.save_session(session, summary, live_test=live_test, wrong_events=wrong_events,
-                                       truth_events=truth_events)
+                                       truth_events=truth_events, touch_marks=touch_marks)
         self._last_saved = session
         return session_id
 
