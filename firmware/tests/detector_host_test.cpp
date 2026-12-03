@@ -58,6 +58,16 @@ namespace
     }
 }
 
+// Shipped settings with the 12/02 still-leg rules off. The synthetic swings in tests 1 to 25 stop a few samples before
+// contact, which the still-leg rule (test 26) would read as a still leg; those tests cover the earlier rules.
+DetectorParams earlierRules()
+{
+    DetectorParams p = DetectorParams::fromConfig();
+    p.useStillLegRule = false;
+    p.keepTrapsStillLeg = false;
+    return p;
+}
+
 int main()
 {
     const uint32_t kickAt = 6 * fs;
@@ -65,10 +75,10 @@ int main()
     // tests 1 to 14 check the original KICK / HARD_IMPACT rule, the same one the Python prototype has
     // Tests 1 to 24 cover the peak/gyro/angle rules, with synthetic swings on one gyro axis; the kick score (test 25)
     // would read that axis as shin twist, so it is switched off for them.
-    DetectorParams legacy = DetectorParams::fromConfig();
+    DetectorParams legacy = earlierRules();
     legacy.classifyPassTrap = false;
     legacy.useKickScore = false;
-    DetectorParams soft = DetectorParams::fromConfig();  // PASS/TRAP on with the soft floor lowered, so TRAP can happen at all
+    DetectorParams soft = earlierRules();  // PASS/TRAP on with the soft floor lowered, so TRAP can happen at all
     soft.useKickScore = false;
     soft.softMinPeakG = 2.5f;
 
@@ -309,7 +319,7 @@ int main()
 
     // 16b. shipped settings: soft floor 3.5 g. 3.4 g is invisible, 3.5 g is a TRAP (no swing) or a PASS (swing)
     {
-        Detector det;
+        Detector det(earlierRules());
         auto ev = run(det, 12 * fs, { { kickAt, 3.4f, 100.0f, 10 }, { 6 * fs + 100, 3.6f, 100.0f, 10 }, { 8 * fs, 3.6f, 600.0f, 10 } });
         CHECK(ev.size() == 2 && ev[0].eventClass == EventClass::trap && ev[1].eventClass == EventClass::pass,
               "default settings: 3.4 g ignored, a soft contact without a swing is a TRAP, with a swing a PASS");
@@ -324,7 +334,7 @@ int main()
 
     // 18. HARD_IMPACT confidence does not change with the mode. KICK confidence is now measured against the 8.5 g limit
     {
-        Detector newMode;
+        Detector newMode(earlierRules());
         Detector oldMode(legacy);
         auto a = run(newMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
         auto b = run(oldMode, 10 * fs, { { kickAt, 9.0f, 100.0f, 10 } });
@@ -429,7 +439,7 @@ int main()
             while (det.popEvent(e)) out.push_back(e);
             return out;
         };
-        DetectorParams on = DetectorParams::fromConfig();
+        DetectorParams on = earlierRules();
         on.useKickScore = false;
         on.useImpactAngle = true;
         on.kickMaxAngleDeg = 27.0f;
@@ -458,7 +468,7 @@ int main()
     // 24. keep traps (config::detKeepTraps): a trap 0.8 s after a kick (11/29: the ball coming back) stays its own event,
     //     a plant with a swing still merges, a bump closer than detTrapKeepMinGapMs still merges, and switching it off merges
     {
-        DetectorParams keepOn = DetectorParams::fromConfig();
+        DetectorParams keepOn = earlierRules();
         keepOn.useKickScore = false;
         keepOn.keepTraps = true;
         keepOn.trapKeepMinGapMs = 600;
@@ -520,7 +530,7 @@ int main()
             while (det.popEvent(e)) out.push_back(e);
             return out;
         };
-        DetectorParams sc = DetectorParams::fromConfig();
+        DetectorParams sc = earlierRules();
         sc.useKickScore = true;
         DetectorParams noScore = sc;
         noScore.useKickScore = false;
@@ -551,6 +561,89 @@ int main()
         DetectorParams zero = sc;
         zero.scoreCutoff = 0.0f;
         CHECK(config::detScoreCutoff == 1.0f && zero.scoreCutoff == 0.0f, "score: shipped cutoff is 1.0, and it can be set per run");
+    }
+
+    // 26. still-leg rule (config::detUseStillLegRule): leg nearly still at contact -> HARD_IMPACT if the shin rings
+    //     afterwards (stomp) or the hit follows free fall (jump), otherwise TRAP; a leg moving through contact is untouched
+    {
+        // one hit of `peak` g head-on (z), gravity on y. gyro x = `atDps` from 30 samples before contact through contact,
+        // `ringG` of vibration for 40 samples after it, and `freeFallMs` of free fall ending 5 samples before contact
+        auto hit = [&](const DetectorParams& params, float peak, float atDps, float ringG, uint32_t freeFallMs, uint32_t at,
+                       std::vector<std::pair<uint32_t, float>> extra = {}) {
+            Detector det(params);
+            uint32_t ff = freeFallMs * fs / 1000;
+            std::vector<DetectedEvent> out;
+            for (uint32_t i = 0; i < 12 * fs; i++)
+            {
+                ImuSample sample = {};
+                sample.tMs = i * 1000 / fs;
+                sample.accelG[1] = 1.0f;
+                int d = (int)i - (int)at;
+                if (ff > 0 && d < -5 && d >= -5 - (int)ff)
+                {
+                    sample.accelG[1] = 0.0f;  // airborne
+                }
+                if (d >= -2 && d <= 2)
+                {
+                    float k = d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : 0.5f);
+                    sample.accelG[2] = -peak * k;
+                }
+                if (d >= 5 && d < 45)
+                {
+                    sample.accelG[1] = 1.0f + (d % 2 ? ringG : -ringG);  // vibration through the shin
+                }
+                if (d >= -30 && d <= -1)
+                {
+                    sample.gyroDps[0] = atDps;
+                }
+                for (auto& x : extra)  // a second, soft hit: {index, peak g}; leg moving until 5 samples before it
+                {
+                    int e2 = (int)i - (int)x.first;
+                    if (e2 >= -2 && e2 <= 2) sample.accelG[2] = -x.second * (e2 == 0 ? 1.0f : (e2 == -1 || e2 == 1 ? 0.8f : 0.5f));
+                    if (e2 >= -30 && e2 <= -6) sample.gyroDps[0] = 320.0f;
+                }
+                det.feed(sample);
+                DetectedEvent e;
+                while (det.popEvent(e)) out.push_back(e);
+            }
+            det.flush();
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+            return out;
+        };
+        DetectorParams sl = DetectorParams::fromConfig();
+        sl.useStillLegRule = true;
+        sl.keepTrapsStillLeg = true;
+        DetectorParams off = sl;
+        off.useStillLegRule = false;
+        off.keepTrapsStillLeg = false;
+
+        auto stomp = hit(sl, 7.0f, 50.0f, 2.0f, 0, kickAt);
+        CHECK(stomp.size() == 1 && stomp[0].eventClass == EventClass::hardImpact && stomp[0].ringG > 1.2f,
+              "still leg: 7 g that rings afterwards = HARD_IMPACT (stomp)");
+        auto inside = hit(sl, 6.5f, 50.0f, 0.3f, 0, kickAt);
+        CHECK(inside.size() == 1 && inside[0].eventClass == EventClass::trap, "still leg: 6.5 g, cushioned = TRAP (inside-foot trap)");
+        auto sole = hit(sl, 4.5f, 50.0f, 0.3f, 0, kickAt);
+        CHECK(sole.size() == 1 && sole[0].eventClass == EventClass::trap, "still leg: soft and cushioned = TRAP (sole trap)");
+        auto jump = hit(sl, 8.0f, 400.0f, 0.5f, 100, kickAt);
+        CHECK(jump.size() == 1 && jump[0].eventClass == EventClass::hardImpact && jump[0].freeFallMs >= 30.0f,
+              "100 ms of free fall before an 8 g hit = HARD_IMPACT (jump landing), even with the leg moving");
+        auto hop = hit(sl, 8.0f, 400.0f, 0.5f, 20, kickAt);
+        CHECK(hop.size() == 1 && hop[0].eventClass != EventClass::hardImpact, "20 ms of free fall is not a jump");
+        auto kick = hit(sl, 12.0f, 800.0f, 0.5f, 0, kickAt);
+        CHECK(kick.size() == 1 && kick[0].eventClass == EventClass::kick && kick[0].swingAtContactDps > 700.0f,
+              "leg swinging through contact: the still-leg rule leaves it to the kick score (KICK)");
+        auto oldRule = hit(off, 6.5f, 50.0f, 0.3f, 0, kickAt);
+        CHECK(oldRule.size() == 1 && oldRule[0].eventClass == EventClass::hardImpact && isnan(oldRule[0].ringG),
+              "switch off: a still-leg 6.5 g hit is HARD_IMPACT by the gyro window, as before");
+
+        // keep-traps by the still leg: a soft trap 1.1 s after a kick, the leg moving to meet the ball but still at contact
+        uint32_t trapAt = kickAt + 1100 * fs / 1000;
+        auto kept = hit(sl, 12.0f, 800.0f, 0.5f, 0, kickAt, { { trapAt, 4.8f } });
+        CHECK(kept.size() == 2 && kept[0].eventClass == EventClass::kick && kept[1].eventClass == EventClass::trap,
+              "keep-traps (still leg): kick, then a trap 1.1 s later that moved to meet the ball, both kept");
+        auto merged = hit(off, 12.0f, 800.0f, 0.5f, 0, kickAt, { { trapAt, 4.8f } });
+        CHECK(merged.size() == 1, "keep-traps by the gyro window only: that trap merges into the kick");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

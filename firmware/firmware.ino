@@ -255,13 +255,16 @@ void loop()
         }
         // a missed event shows up as a seq gap on the webpage
 
-        Serial.printf("event #%u class %u | %.1f g | %.0f dps | angle %.0f deg | kick score %.2f | conf %u | t %lu ms\n",
+        Serial.printf("event #%u class %u | %.1f g | %.0f dps | angle %.0f deg | kick score %.2f | at contact %.0f dps | ring %.2f | free fall %.0f ms | conf %u | t %lu ms\n",
             (unsigned)eventFields.seq,
             (unsigned)eventFields.eventClass,
             detected.peakAccelG,
             detected.peakGyroDps,
             detected.impactAngleDeg,
             detected.kickScore,
+            detected.swingAtContactDps,
+            detected.ringG,
+            detected.freeFallMs,
             (unsigned)eventFields.confidence,
             (unsigned long)eventFields.tMs);
     }

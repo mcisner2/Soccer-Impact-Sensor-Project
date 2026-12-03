@@ -1,6 +1,7 @@
 // replay_raw_log.cpp
 // Runs a raw IMU log from the dashboard (backend/raw_logs/raw_*.txt, saved with server.py --raw-log) through the
-// firmware detector on a laptop in three modes (peak g only; + impact angle; kick score), and scores it against the labeled CSV the
+// firmware detector on a laptop in four modes (peak g only; + impact angle; kick score; kick score + still-leg rule), and scores
+// it against the labeled CSV the
 // /live page downloads for the same session.
 //
 //   g++ -std=c++17 -O2 -I. detector.cpp tests/replay_raw_log.cpp -o replay
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -153,12 +155,15 @@ int main(int argc, char** argv)
     printf("%zu samples, gyro bias %.2f %.2f %.2f dps (spread %.2f), %zu labeled events in the CSV\n",
            samples.size(), bias[0], bias[1], bias[2], bestSpread, labels.size());
 
-    const char* modeNames[3] = { "peak g only (angle off, score off)", "peak g + impact angle (score off)", "kick score" };
-    for (int mode = 0; mode < 3; mode++)
+    const char* modeNames[4] = { "peak g only (angle off, score off)", "peak g + impact angle (score off)",
+                                 "kick score (still-leg off)", "kick score + still-leg rule" };
+    for (int mode = 0; mode < 4; mode++)
     {
         DetectorParams params = DetectorParams::fromConfig();
         params.useImpactAngle = mode == 1;
-        params.useKickScore = mode == 2;
+        params.useKickScore = mode >= 2;
+        params.useStillLegRule = mode == 3;
+        params.keepTrapsStillLeg = mode == 3;
         Detector det(params);
         std::vector<DetectedEvent> out;
         for (ImuSample s : samples)
@@ -174,10 +179,12 @@ int main(int argc, char** argv)
 
         printf("\n=== %s: %zu events ===\n", modeNames[mode], out.size());
         int correct = 0, scored = 0, missing = 0;
+        std::map<std::string, std::pair<int, int>> perClass;  // truth -> (correct, total)
         for (const Label& l : labels)
         {
             if (l.truth.empty()) continue;
             scored++;
+            perClass[l.truth].second++;
             const DetectedEvent* match = nullptr;
             for (const DetectedEvent& d : out) if (labs((long)d.tMs - l.tMs) <= 60) { match = &d; break; }
             if (!match)
@@ -188,6 +195,7 @@ int main(int argc, char** argv)
             }
             bool ok = l.truth == className(match->eventClass);
             correct += ok;
+            perClass[l.truth].first += ok;
             if (!ok)
             {
                 printf("  t=%7ld %-11s -> %-11s %5.1f g %5.0f dps %5.1f deg score %6.2f\n", l.tMs, l.truth.c_str(),
@@ -207,6 +215,9 @@ int main(int argc, char** argv)
             }
         }
         printf("  correct %d/%d labeled (%d not detected), %d extra events\n", correct, scored, missing, extra);
+        printf("  by class:");
+        for (const auto& c : perClass) printf("  %s %d/%d", c.first.c_str(), c.second.first, c.second.second);
+        printf("\n");
     }
     return 0;
 }

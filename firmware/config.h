@@ -92,6 +92,24 @@ namespace config
     // after a kick still merge: in the 11/29 data they had a swing (289 and 291 dps). [ASSUMPTION] 3 traps, 2 plants.
     constexpr bool detKeepTraps = true;              // false = the refractory period removes every smaller neighbour, as before
     constexpr uint32_t detTrapKeepMinGapMs = 600;    // closer than this a trap-like bump still merges (pre-contact bumps, ringing)
+    // Still-leg rule (12/02): traps and hard impacts both happen with the leg nearly still at the moment of contact, which
+    // passes and kicks never do (slowest of 175: 269 dps). Vibration after contact tells them apart: a stomp or landing
+    // rings through the shin (1.5 to 2.6), a trap is cushioned (0.15 to 0.9). A jump landing also follows free fall.
+    // 12/02 sessions + 11/29 raw logs (199 labeled events, in-sample): traps 6/12 -> 12/12, hard impacts 0/9 -> 7/9,
+    // passes and kicks unchanged. Most hard impacts were hops/jumps and stomps. [ASSUMPTION] small counts, no running yet
+    constexpr bool detUseStillLegRule = true;        // false = the gyro window decides HARD_IMPACT/TRAP, as before 12/02
+    constexpr float detStillLegMaxDps = 260.0f;      // mean |gyro| just before contact under this = leg nearly still (300 cost a soft pass)
+    constexpr uint32_t detStillLegContactMs = 14;    // ... averaged over this long before the peak (3 samples)
+    constexpr float detHardRingMinG = 1.2f;          // RMS dynamic accel after contact above this = HARD_IMPACT (still leg, 5 g or more)
+    constexpr uint32_t detRingFromMs = 23;           // vibration window: from this long after the peak ...
+    constexpr uint32_t detRingToMs = 205;            // ... to this long after it
+    constexpr float detFreeFallG = 0.4f;             // |accel| under this = airborne
+    constexpr uint32_t detJumpFreeFallMinMs = 30;    // this long in free fall shortly before a 5 g+ hit = jump landing = HARD_IMPACT
+    constexpr uint32_t detJumpLookbackMs = 500;      // how far back to look for the free fall
+    constexpr bool detKeepTrapsStillLeg = true;      // keep-traps also protects soft peaks with a still leg at contact (12/02: two
+                                                     // traps 1.1 s after a kick were merged because the leg moved to meet the ball)
+    constexpr uint32_t detStillLegKeepMinGapMs = 1000;  // ... but only this far from the stronger hit: at 0.6 to 0.8 s after a
+                                                        // kick it is the kicking foot landing (5 false traps in the 11/29 kick drills)
     // Impact direction (11/29): a laces kick hits the shin head-on (accel along the board's z axis), an inside-foot pass
     // hits it from the side (x). Angle = atan2(|side|, |forward|) of the impact accel with gravity removed. 11/29 live test,
     // one player, in-sample: kicks 1.6 to 25.2 deg, passes over 8.5 g 29.1 to 55.2 deg; rule went from 23/36 to 36/36 correct.

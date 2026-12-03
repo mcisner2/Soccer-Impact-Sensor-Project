@@ -13,6 +13,8 @@
 // (gravity removed) and the forward axis must be under kickMaxAngleDeg, otherwise it is a PASS (inside-foot contact).
 // With useKickScore on, KICK vs PASS for a strong swinging hit is decided by a weighted score instead (config.h,
 // "Kick score"): peak g, the forward and side parts of the impact, and the largest swing on each gyro axis.
+// With useStillLegRule on, a hit with the leg nearly still at contact is a HARD_IMPACT when it follows free fall (a jump)
+// or rings afterwards (a stomp or landing, 5 g or more), otherwise a TRAP; only moving-leg hits reach the kick score.
 // With keepTraps on, the refractory period does not remove a peak that would be a TRAP (under minPeakG, gyro under
 // passGyroDps) when the stronger peak is at least trapKeepMinGapMs away: a trap right after a kick stays its own event.
 // With classifyPassTrap off it is the original rule: g >= kickGyroDps = KICK, otherwise HARD_IMPACT, floor 5 g.
@@ -48,6 +50,9 @@ struct DetectedEvent
     float confidence = 0.0f;   // 0 to 1. Multiply by 100 for the spec's u8
     float thresholdG = 0.0f;   // threshold that was in force at the impact
     float impactAngleDeg = -1.0f;  // impact direction, 0 = straight along the forward axis, 90 = from the side. -1 = not enough history
+    float swingAtContactDps = NAN;  // mean |gyro| just before contact (still-leg rule); NAN = not computed
+    float ringG = NAN;              // RMS dynamic accel after contact (vibration); NAN = not computed
+    float freeFallMs = 0.0f;        // longest stretch under detFreeFallG shortly before contact
     float kickScore = NAN;         // above scoreCutoff = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
 };
 
@@ -67,6 +72,11 @@ struct DetectorParams
     float scoreWPeak, scoreWFwd, scoreWSide, scoreWGx, scoreWGy, scoreWGz, scoreBias;
     float scoreCutoff;       // KICK when the score is above this
     uint32_t scoreSwingFromMs, scoreSwingToMs;
+    bool useStillLegRule;    // classifyPassTrap on: leg still at contact -> HARD_IMPACT (rings, or jump) or TRAP (cushioned)
+    float stillLegMaxDps, hardRingMinG, freeFallG;
+    uint32_t stillLegContactMs, ringFromMs, ringToMs, jumpFreeFallMinMs, jumpLookbackMs;
+    bool keepTrapsStillLeg;  // keep-traps also protects soft peaks with a still leg at contact ...
+    uint32_t stillLegKeepMinGapMs;  // ... at least this far from the stronger peak
     bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
     uint32_t trapKeepMinGapMs;
     float kickMaxAngleDeg;
@@ -118,6 +128,9 @@ class Detector
         void pushEvent(const DetectedEvent& e);
         float impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
         float gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
+        float swingAtContact(uint32_t peakIndex, uint32_t oldestKept) const;
+        float ringAfter(uint32_t peakIndex, uint32_t lastIdx) const;
+        float freeFallBefore(uint32_t peakIndex, uint32_t oldestKept) const;
         bool impactVector(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx, float out[3]) const;
         float kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, uint32_t lastIdx) const;
 
@@ -126,6 +139,7 @@ class Detector
         uint32_t refractorySamples, gyroBeforeSamples, gyroAfterSamples, windowSamples, hopSamples;
         uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples, trapKeepMinGapSamples;
         uint32_t scoreSwingFromSamples, scoreSwingToSamples;
+        uint32_t stillLegContactSamples, ringFromSamples, ringToSamples, jumpLookbackSamples, stillLegKeepMinGapSamples;
 
         uint32_t count = 0;  // samples fed since reset(), index of the next sample
 

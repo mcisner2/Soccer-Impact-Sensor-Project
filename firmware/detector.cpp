@@ -61,6 +61,17 @@ DetectorParams DetectorParams::fromConfig()
     p.scoreCutoff = config::detScoreCutoff;
     p.scoreSwingFromMs = config::detScoreSwingFromMs;
     p.scoreSwingToMs = config::detScoreSwingToMs;
+    p.useStillLegRule = config::detUseStillLegRule;
+    p.stillLegMaxDps = config::detStillLegMaxDps;
+    p.stillLegContactMs = config::detStillLegContactMs;
+    p.hardRingMinG = config::detHardRingMinG;
+    p.ringFromMs = config::detRingFromMs;
+    p.ringToMs = config::detRingToMs;
+    p.freeFallG = config::detFreeFallG;
+    p.jumpFreeFallMinMs = config::detJumpFreeFallMinMs;
+    p.jumpLookbackMs = config::detJumpLookbackMs;
+    p.keepTrapsStillLeg = config::detKeepTrapsStillLeg;
+    p.stillLegKeepMinGapMs = config::detStillLegKeepMinGapMs;
     p.keepTraps = config::detKeepTraps;
     p.trapKeepMinGapMs = config::detTrapKeepMinGapMs;
     p.kickMaxAngleDeg = config::detKickMaxAngleDeg;
@@ -90,6 +101,11 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     angleImpactHalfSamples = cfg.angleImpactHalfMs * cfg.sampleRateHz / 1000;
     trapKeepMinGapSamples = cfg.trapKeepMinGapMs * cfg.sampleRateHz / 1000;
     scoreSwingFromSamples = cfg.scoreSwingFromMs * cfg.sampleRateHz / 1000;
+    stillLegContactSamples = cfg.stillLegContactMs * cfg.sampleRateHz / 1000;
+    ringFromSamples = cfg.ringFromMs * cfg.sampleRateHz / 1000;
+    ringToSamples = cfg.ringToMs * cfg.sampleRateHz / 1000;
+    jumpLookbackSamples = cfg.jumpLookbackMs * cfg.sampleRateHz / 1000;
+    stillLegKeepMinGapSamples = cfg.stillLegKeepMinGapMs * cfg.sampleRateHz / 1000;
     scoreSwingToSamples = cfg.scoreSwingToMs * cfg.sampleRateHz / 1000;
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
@@ -110,6 +126,11 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     if (cfg.angleForwardAxis > 2) cfg.angleForwardAxis = 2;
     if (cfg.angleSideAxis > 2) cfg.angleSideAxis = 0;
     if (scoreSwingFromSamples > historySamples / 4) scoreSwingFromSamples = historySamples / 4;
+    if (stillLegContactSamples < 1) stillLegContactSamples = 1;
+    if (jumpLookbackSamples > historySamples / 4) jumpLookbackSamples = historySamples / 4;
+    // the vibration window must be over before the peak is decided (one refractory period later)
+    if (ringToSamples > refractorySamples) ringToSamples = refractorySamples;
+    if (ringFromSamples >= ringToSamples) ringFromSamples = ringToSamples > 0 ? ringToSamples - 1 : 0;
     if (scoreSwingToSamples >= scoreSwingFromSamples) scoreSwingToSamples = scoreSwingFromSamples > 0 ? scoreSwingFromSamples - 1 : 0;
 
     reset();
@@ -230,10 +251,20 @@ void Detector::resolveCluster(uint32_t lastIdx)
     // gyro around each peak, and which peaks would be a TRAP (soft, no swing)
     float gyroPeaks[maxClusterPeaks];
     bool trapLike[maxClusterPeaks];
+    uint32_t keepGap[maxClusterPeaks];  // how far from a stronger peak a trap-like peak must be to survive it
     for (size_t i = 0; i < clusterCount; i++)
     {
         gyroPeaks[i] = gyroPeakAround(cluster[i].index, oldestKept, lastIdx);
-        trapLike[i] = cfg.classifyPassTrap && cfg.keepTraps && cluster[i].height < cfg.minPeakG && gyroPeaks[i] < cfg.passGyroDps;
+        bool soft = cluster[i].height < cfg.minPeakG;
+        bool noSwing = gyroPeaks[i] < cfg.passGyroDps;
+        keepGap[i] = trapKeepMinGapSamples;
+        if (cfg.keepTrapsStillLeg && !noSwing)
+        {
+            float at = swingAtContact(cluster[i].index, oldestKept);
+            noSwing = !isnan(at) && at < cfg.stillLegMaxDps;  // the leg may move to meet the ball, but is still at contact
+            keepGap[i] = stillLegKeepMinGapSamples;
+        }
+        trapLike[i] = cfg.classifyPassTrap && cfg.keepTraps && soft && noSwing;
     }
 
     // scipy's rule: go through the peaks from the tallest down, and each one still standing removes
@@ -275,7 +306,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
             uint32_t gap = cluster[j].index > cluster[k].index ? cluster[j].index - cluster[k].index : cluster[k].index - cluster[j].index;
             if (gap < refractorySamples)
             {
-                bool protectedTrap = trapLike[k] && !trapLike[j] && gap >= trapKeepMinGapSamples;
+                bool protectedTrap = trapLike[k] && !trapLike[j] && gap >= keepGap[k];
                 if (!protectedTrap)
                 {
                     keep[k] = false;
@@ -299,8 +330,31 @@ void Detector::resolveCluster(uint32_t lastIdx)
         float score = NAN;
         float peakG = peak.height;
         bool strong = peakG >= cfg.minPeakG;  // 5 g or more: a real strike or knock, not just a soft contact
-        EventClass cls;
-        if (!cfg.classifyPassTrap)
+        float atContact = NAN, ring = NAN, freeFall = 0.0f;
+        bool stillLegDecided = false;
+        EventClass cls = EventClass::unknown;
+        if (cfg.classifyPassTrap && cfg.useStillLegRule)
+        {
+            atContact = swingAtContact(peak.index, oldestKept);
+            ring = ringAfter(peak.index, lastIdx);
+            freeFall = freeFallBefore(peak.index, oldestKept);
+            if (strong && freeFall >= (float)cfg.jumpFreeFallMinMs)
+            {
+                cls = EventClass::hardImpact;  // landing from a jump or hop
+                stillLegDecided = true;
+            }
+            else if (!isnan(atContact) && atContact < cfg.stillLegMaxDps && !isnan(ring))
+            {
+                // leg nearly still at contact: something hit it, or it met the ball without swinging
+                cls = (strong && ring > cfg.hardRingMinG) ? EventClass::hardImpact : EventClass::trap;
+                stillLegDecided = true;
+            }
+        }
+        if (stillLegDecided)
+        {
+            // decided above
+        }
+        else if (!cfg.classifyPassTrap)
         {
             cls = gyroPeak >= cfg.kickGyroDps ? EventClass::kick : EventClass::hardImpact;
         }
@@ -344,6 +398,9 @@ void Detector::resolveCluster(uint32_t lastIdx)
         e.thresholdG = peak.threshold;
         e.impactAngleDeg = angle >= 0.0f ? angle : impactAngle(peak.index, oldestKept, lastIdx);  // reported for every event, for tuning
         e.kickScore = score;
+        e.swingAtContactDps = atContact;
+        e.ringG = ring;
+        e.freeFallMs = freeFall;
 
         // how far above the reference level, plus how far above the gyro gate for classes that have one, clipped to 0..1.
         // KICK and HARD_IMPACT keep the 5 g reference they always had, so their confidence does not change with the soft floor.
@@ -435,6 +492,57 @@ void Detector::feed(const ImuSample& s)
             resolveCluster(idx);
         }
     }
+}
+
+// mean |gyro| over the few samples just before the peak: how fast the leg was moving at contact. NAN without history.
+float Detector::swingAtContact(uint32_t peakIndex, uint32_t oldestKept) const
+{
+    if (peakIndex < stillLegContactSamples || peakIndex - stillLegContactSamples < oldestKept)
+    {
+        return NAN;
+    }
+    float sum = 0.0f;
+    for (uint32_t j = peakIndex - stillLegContactSamples; j < peakIndex; j++)
+    {
+        sum += gyroMag[j % historySamples];
+    }
+    return sum / stillLegContactSamples;
+}
+
+// RMS of the dynamic accel (| |a| - 1 g |) from ringFrom to ringTo samples after the peak: vibration through the shin.
+// NAN when those samples have not arrived (only possible at the end of a session).
+float Detector::ringAfter(uint32_t peakIndex, uint32_t lastIdx) const
+{
+    if (peakIndex + ringToSamples > lastIdx + 1)
+    {
+        return NAN;
+    }
+    float sum = 0.0f;
+    uint32_t n = 0;
+    for (uint32_t j = peakIndex + ringFromSamples; j < peakIndex + ringToSamples; j++, n++)
+    {
+        const float* a = accelHist[j % historySamples];
+        float dyn = fabsf(sqrtf(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]) - 1.0f);
+        sum += dyn * dyn;
+    }
+    return n ? sqrtf(sum / n) : NAN;
+}
+
+// longest run (ms) with |accel| under freeFallG in the lookback window before contact: airborne before a landing
+float Detector::freeFallBefore(uint32_t peakIndex, uint32_t oldestKept) const
+{
+    uint32_t first = peakIndex > jumpLookbackSamples ? peakIndex - jumpLookbackSamples : 0;
+    if (first < oldestKept) first = oldestKept;
+    uint32_t last = peakIndex > stillLegContactSamples ? peakIndex - stillLegContactSamples : 0;
+    uint32_t run = 0, best = 0;
+    for (uint32_t j = first; j < last; j++)
+    {
+        const float* a = accelHist[j % historySamples];
+        bool air = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] < cfg.freeFallG * cfg.freeFallG;
+        run = air ? run + 1 : 0;
+        if (run > best) best = run;
+    }
+    return best * 1000.0f / cfg.sampleRateHz;
 }
 
 // largest |gyro| from gyroBefore samples before to gyroAfter samples after the impact, clipped to what exists
