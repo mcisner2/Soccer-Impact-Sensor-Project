@@ -53,6 +53,7 @@ struct DetectedEvent
     float swingAtContactDps = NAN;  // mean |gyro| just before contact (still-leg rule); NAN = not computed
     float ringG = NAN;              // RMS dynamic accel after contact (vibration); NAN = not computed
     float freeFallMs = 0.0f;        // longest stretch under detFreeFallG shortly before contact
+    float flightMs = 0.0f;          // jump landings only: time in the air (under flightG), for jump height = g t^2 / 8
     float kickScore = NAN;         // above scoreCutoff = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
 };
 
@@ -73,7 +74,7 @@ struct DetectorParams
     float scoreCutoff;       // KICK when the score is above this
     uint32_t scoreSwingFromMs, scoreSwingToMs;
     bool useStillLegRule;    // classifyPassTrap on: leg still at contact -> HARD_IMPACT (rings, or jump) or TRAP (cushioned)
-    float stillLegMaxDps, hardRingMinG, freeFallG;
+    float stillLegMaxDps, hardRingMinG, freeFallG, flightG;
     uint32_t stillLegContactMs, ringFromMs, ringToMs, jumpFreeFallMinMs, jumpLookbackMs;
     bool keepTrapsStillLeg;  // keep-traps also protects soft peaks with a still leg at contact ...
     uint32_t stillLegKeepMinGapMs;  // ... at least this far from the stronger peak
@@ -130,7 +131,7 @@ class Detector
         float gyroPeakAround(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
         float swingAtContact(uint32_t peakIndex, uint32_t oldestKept) const;
         float ringAfter(uint32_t peakIndex, uint32_t lastIdx) const;
-        float freeFallBefore(uint32_t peakIndex, uint32_t oldestKept) const;
+        float freeFallBefore(uint32_t peakIndex, uint32_t oldestKept, float thresholdG) const;
         bool impactVector(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx, float out[3]) const;
         float kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, uint32_t lastIdx) const;
 

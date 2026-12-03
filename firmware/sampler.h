@@ -31,6 +31,7 @@ class Sampler
     public:
         void begin(Imu& imuToUse, SampleHook hook);
         void startSession();  // tMs counts from here
+        uint32_t sessionMs() const;  // ms since startSession(), the clock events and samples use (telemetry too, since 12/02)
         void service();       // call often from loop(), cheap when nothing is waiting
 
         bool popRaw(StampedRawSample& out);

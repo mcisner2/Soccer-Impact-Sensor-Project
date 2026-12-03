@@ -628,6 +628,9 @@ int main()
         auto jump = hit(sl, 8.0f, 400.0f, 0.5f, 100, kickAt);
         CHECK(jump.size() == 1 && jump[0].eventClass == EventClass::hardImpact && jump[0].freeFallMs >= 30.0f,
               "100 ms of free fall before an 8 g hit = HARD_IMPACT (jump landing), even with the leg moving");
+        CHECK(jump.size() == 1 && jump[0].flightMs >= 95.0f && jump[0].flightMs <= 130.0f,
+              "jump landing reports its flight time (about 100 ms airborne)");
+        CHECK(stomp.size() == 1 && stomp[0].flightMs == 0.0f, "a stomp has no flight time");
         auto hop = hit(sl, 8.0f, 400.0f, 0.5f, 20, kickAt);
         CHECK(hop.size() == 1 && hop[0].eventClass != EventClass::hardImpact, "20 ms of free fall is not a jump");
         auto kick = hit(sl, 12.0f, 800.0f, 0.5f, 0, kickAt);

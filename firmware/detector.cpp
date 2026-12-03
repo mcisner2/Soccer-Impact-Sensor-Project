@@ -68,6 +68,7 @@ DetectorParams DetectorParams::fromConfig()
     p.ringFromMs = config::detRingFromMs;
     p.ringToMs = config::detRingToMs;
     p.freeFallG = config::detFreeFallG;
+    p.flightG = config::detFlightG;
     p.jumpFreeFallMinMs = config::detJumpFreeFallMinMs;
     p.jumpLookbackMs = config::detJumpLookbackMs;
     p.keepTrapsStillLeg = config::detKeepTrapsStillLeg;
@@ -337,11 +338,12 @@ void Detector::resolveCluster(uint32_t lastIdx)
         {
             atContact = swingAtContact(peak.index, oldestKept);
             ring = ringAfter(peak.index, lastIdx);
-            freeFall = freeFallBefore(peak.index, oldestKept);
+            freeFall = freeFallBefore(peak.index, oldestKept, cfg.freeFallG);
             if (strong && freeFall >= (float)cfg.jumpFreeFallMinMs)
             {
                 cls = EventClass::hardImpact;  // landing from a jump or hop
                 stillLegDecided = true;
+                e.flightMs = freeFallBefore(peak.index, oldestKept, cfg.flightG);
             }
             else if (!isnan(atContact) && atContact < cfg.stillLegMaxDps && !isnan(ring))
             {
@@ -529,7 +531,7 @@ float Detector::ringAfter(uint32_t peakIndex, uint32_t lastIdx) const
 }
 
 // longest run (ms) with |accel| under freeFallG in the lookback window before contact: airborne before a landing
-float Detector::freeFallBefore(uint32_t peakIndex, uint32_t oldestKept) const
+float Detector::freeFallBefore(uint32_t peakIndex, uint32_t oldestKept, float thresholdG) const
 {
     uint32_t first = peakIndex > jumpLookbackSamples ? peakIndex - jumpLookbackSamples : 0;
     if (first < oldestKept) first = oldestKept;
@@ -538,7 +540,7 @@ float Detector::freeFallBefore(uint32_t peakIndex, uint32_t oldestKept) const
     for (uint32_t j = first; j < last; j++)
     {
         const float* a = accelHist[j % historySamples];
-        bool air = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] < cfg.freeFallG * cfg.freeFallG;
+        bool air = a[0] * a[0] + a[1] * a[1] + a[2] * a[2] < thresholdG * thresholdG;
         run = air ? run + 1 : 0;
         if (run > best) best = run;
     }

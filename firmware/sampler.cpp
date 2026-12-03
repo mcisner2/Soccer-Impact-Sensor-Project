@@ -16,6 +16,12 @@ void Sampler::startSession()
     sessionStartUs = esp_timer_get_time();
 }
 
+uint32_t Sampler::sessionMs() const
+{
+    int64_t sinceUs = esp_timer_get_time() - sessionStartUs;
+    return sinceUs > 0 ? (uint32_t)(sinceUs / 1000) : 0;
+}
+
 void Sampler::service()
 {
     size_t count = imu->readSamples(batch, config::drainBatchMax);

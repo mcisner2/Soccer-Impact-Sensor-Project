@@ -74,6 +74,11 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
     latest_event = events[-1] if events else None
     peak_event = max(events, key=lambda e: e.peak_accel_centi_g) if events else None
 
+    # ---- activity: player load (from the latest status packet) and jumps (from jump-landing events) ----
+    load = status.player_load if status is not None and (events or session.recording_ms > 0) else None
+    jumps = [e for e in events if e.jump_height_cm is not None]
+    jump_heights = [e.jump_height_cm for e in jumps]
+
     # ---- session clock: how long the sensor has been RECORDING (device time since the recording
     # started). It stops when the session stops, and a new session starts again from 0. ----
     duration_s = session.recording_ms / 1000.0
@@ -136,6 +141,14 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
             "series": [{"t_s": p["t_s"], "mph": p["v_m_s"] * MPS_TO_MPH}
                        for p in _downsample(speed_series, MAX_SERIES_POINTS)],
             "estimated_from_gps_speed": True,
+        },
+        "activity": {
+            "player_load": load,
+            "load_per_min": (load / (duration_s / 60.0)) if load is not None and duration_s >= 30 else None,
+            "jumps": len(jumps),
+            "max_jump_cm": max(jump_heights) if jump_heights else None,
+            "avg_jump_cm": (sum(jump_heights) / len(jump_heights)) if jump_heights else None,
+            "jump_list": [{"t_s": e.t_ms / 1000.0, "height_cm": round(e.jump_height_cm, 1)} for e in jumps[-MAX_EVENTS_SENT:]],
         },
         "heatmap": build_heatmap(session.telemetry, events),
         "quality": {

@@ -271,7 +271,7 @@ Bluetooth LE 5.0 via NimBLE, device is the GATT peripheral, dashboard (laptop) i
 
 START_SESSION is rejected with `ERR_NOT_CALIBRATED` unless calibration passed.
 
-### 6.2 Status packet (device → dashboard), 12 bytes
+### 6.2 Status packet (device → dashboard), 16 bytes
 
 | Offset | Type | Field |
 |---|---|---|
@@ -282,10 +282,11 @@ START_SESSION is rejected with `ERR_NOT_CALIBRATED` unless calibration passed.
 | 4 | u16 | `battery_mv` |
 | 6 | i16 | `temp_dc` (deci-°C) |
 | 8 | u32 | `t_ms` |
+| 12 | u32 | `player_load_x100`: this session's player load × 100 (sum of sample-to-sample accel change in g / 100, changes under 0.02 g ignored as noise; reset at START_SESSION). Added 12/02, so the packet is 16 bytes; parsers still accept the 12-byte packet |
 
 The firmware sets `cal_stale` (and `WARN_CAL_STALE` when no more serious code is active) whenever `calibration::needsRefresh()` is true.
 
-### 6.3 Event packet, 15 bytes
+### 6.3 Event packet, 16 bytes
 
 | Offset | Type | Field |
 |---|---|---|
@@ -297,7 +298,8 @@ The firmware sets `cal_stale` (and `WARN_CAL_STALE` when no more serious code is
 | 10 | u16 | `peak_gyro_dps` |
 | 12 | u8 | `confidence` (0–100) |
 | 13 | u8 | `flags` |
-| 14 | u8 | `impact_angle_deg`: 0–90, angle of the impact from head-on (§5.2 impact angle); 255 = not measured. Added 11/29, so the packet is 15 bytes; parsers still accept the 14-byte packet from older firmware |
+| 14 | u8 | `impact_angle_deg`: 0–90, angle of the impact from head-on (§5.2 impact angle); 255 = not measured. Added 11/29 |
+| 15 | u8 | `flight_4ms`: jump landings only, time in the air in 4 ms steps (0–1020 ms); 0 = not a jump. Jump height = g·t²/8. Added 12/02, so the packet is 16 bytes; parsers still accept the 14- and 15-byte packets from older firmware |
 
 The dashboard should detect dropped events from gaps in `seq`. **[OPEN]** The dashboard and firmware must use the same event names and codes; the team has not agreed a list yet.
 

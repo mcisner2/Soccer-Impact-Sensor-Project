@@ -45,7 +45,7 @@ namespace
     }
 
     // Offsets below match firmware/packets.cpp and spec section 6.
-    parser::StatusPacket parseStatus(const uint8_t* d)
+    parser::StatusPacket parseStatus(const uint8_t* d, size_t length)
     {
         parser::StatusPacket p;
         p.state = d[1];
@@ -54,6 +54,7 @@ namespace
         p.batteryMv = getU16(d + 4);
         p.tempDc = getI16(d + 6);
         p.tMs = getU32(d + 8);
+        p.playerLoadX100 = length >= parser::statusSize ? getU32(d + 12) : 0;
         return p;
     }
 
@@ -68,6 +69,7 @@ namespace
         p.confidence = d[12];
         p.flags = d[13];
         p.impactAngleDeg = length > parser::eventSizeLegacy ? d[14] : parser::impactAngleUnknown;
+        p.flightMs = length > parser::eventSizeV15 ? (uint16_t)(d[15] * 4) : 0;
         return p;
     }
 
@@ -122,11 +124,11 @@ namespace parser
         switch (data[0])
         {
             case typeStatus:
-                if (length != statusSize) return fail(ParseError::BadLength);
-                return ok(parseStatus(data));
+                if (length != statusSize && length != statusSizeLegacy) return fail(ParseError::BadLength);
+                return ok(parseStatus(data, length));
 
             case typeEvent:
-                if (length != eventSize && length != eventSizeLegacy) return fail(ParseError::BadLength);
+                if (length != eventSize && length != eventSizeV15 && length != eventSizeLegacy) return fail(ParseError::BadLength);
                 return ok(parseEvent(data, length));
 
             case typeTelemetry:

@@ -12,6 +12,7 @@
 #include "sessionController.h"
 #include "calibration.h"
 #include "detector.h"
+#include "playerLoad.h"
 
 Sampler sampler;
 BatteryMonitor battery;
@@ -39,6 +40,8 @@ uint32_t eventsSent = 0;
 uint32_t rawPacketsSent = 0;
 uint32_t rawSendRetries = 0;
 
+PlayerLoad playerLoad;  // this session's player load, sent in every status packet
+
 void onImuSample(const ImuSample& sample)
 {
     lastTempC = sample.tempC;
@@ -49,6 +52,7 @@ void onImuSample(const ImuSample& sample)
     if (recording && !wasRecording)
     {
         detector.reset();  // new recording: forget the last session's threshold history
+        playerLoad.reset();
     }
     else if (!recording && wasRecording)
     {
@@ -67,6 +71,7 @@ void onImuSample(const ImuSample& sample)
     ImuSample calibrated;
     calibration::apply(sample, calibrated);  // gyro bias removed, accel passed through
     detector.feed(calibrated);  // the hook stays fast: events come out through popEvent() in loop()
+    playerLoad.add(calibrated.accelG);
 }
 
 void handleCommands()
@@ -147,6 +152,7 @@ void sendStatus(uint32_t nowMs)
     status.batteryMv = (uint16_t)battery.packMv();
     status.tempDc = (int16_t)(lastTempC * 10.0f);
     status.tMs = nowMs;
+    status.playerLoadX100 = playerLoad.loadX100();
 
     status.flags = rawStreamOn ? packets::flagRawStreamOn : 0;
     if (gps.degraded())
@@ -221,7 +227,7 @@ void loop()
         packets::TelemetryFields telemetry = {};
         telemetry.fixQuality = fix.rmcValid ? fix.fixQuality : 0;
         telemetry.seq = telemetrySeq++;
-        telemetry.tMs = millis();  // ESP32 clock until PPS alignment exists (spec 9)
+        telemetry.tMs = sampler.sessionMs();  // the session clock events use, so touches line up with the GPS track
         telemetry.lat1e7 = fix.lat1e7;
         telemetry.lon1e7 = fix.lon1e7;
         telemetry.speedCms = fix.speedCms;
@@ -244,6 +250,7 @@ void loop()
         eventFields.peakAccelCg = (uint16_t)min(detected.peakAccelG * 100.0f + 0.5f, 3000.0f);  // spec caps at 30 g
         eventFields.peakGyroDps = (uint16_t)min(detected.peakGyroDps + 0.5f, 65535.0f);
         eventFields.confidence = (uint8_t)min(detected.confidence * 100.0f + 0.5f, 100.0f);  // detector gives 0 to 1, the packet wants 0 to 100
+        eventFields.flight4Ms = (uint8_t)min(detected.flightMs / 4.0f + 0.5f, 255.0f);  // jump landings only, else 0
         eventFields.impactAngleDeg = detected.impactAngleDeg < 0.0f ? packets::impactAngleUnknown
                                                                     : (uint8_t)min(detected.impactAngleDeg + 0.5f, 90.0f);  // for the dashboard's mount check
 

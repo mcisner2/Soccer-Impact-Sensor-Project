@@ -559,6 +559,8 @@ function SessionSummary({ onViewData }: { onViewData: () => void }) {
         />
         <Metric icon="kick" label="Kicks" value={String(snap?.session.kicks ?? 0)} />
         <Metric icon="imu" label="Peak impact" value={fixed(snap?.session.peak_g, 1)} unit="g" />
+        <Metric icon="activity" label="Player load" value={fixed(snap?.activity.player_load, 1)} />
+        <Metric icon="activity" label="Best jump" value={fixed(snap?.activity.max_jump_cm, 0)} unit="cm" />
       </div>
 
       <section className="card movement-card">
@@ -672,6 +674,53 @@ const TOUCH_STYLE: Record<string, { label: string; color: string }> = {
   TRAP: { label: "Trap", color: "var(--violet)" },
   HARD_IMPACT: { label: "Hard impact", color: "var(--ink)" },
 };
+
+/** Effort: player load (how much the shin was shaken about, from the IMU) and jumps (height from time in the air). */
+function EffortCard({ snap }: { snap: Snapshot | null }) {
+  const a = snap?.activity;
+  const recent = (a?.jump_list ?? []).slice(-12);
+  const top = Math.max(10, ...recent.map((j) => j.height_cm));
+  return (
+    <section className="card insight-card">
+      <div className="section-heading">
+        <div>
+          <div className="section-title">Effort</div>
+          <div className="section-subtitle">From the motion sensor, works without GPS</div>
+        </div>
+      </div>
+      <div className="effort-grid">
+        <div>
+          <span className="effort-label">Player load</span>
+          <strong>{a?.player_load != null ? a.player_load.toFixed(1) : "--"}</strong>
+          <small>{a?.load_per_min != null ? `${a.load_per_min.toFixed(1)} per min` : "per min after 30 s"}</small>
+        </div>
+        <div>
+          <span className="effort-label">Jumps</span>
+          <strong>{a ? a.jumps : 0}</strong>
+          <small>
+            {a?.max_jump_cm != null
+              ? `best ${a.max_jump_cm.toFixed(0)} cm, avg ${(a.avg_jump_cm ?? 0).toFixed(0)} cm`
+              : "none yet"}
+          </small>
+        </div>
+      </div>
+      {recent.length > 0 && (
+        <div className="jump-bars" aria-label="Recent jump heights">
+          {recent.map((j, i) => (
+            <div key={`${j.t_s}-${i}`} title={`${j.height_cm.toFixed(1)} cm at ${clock(j.t_s)}`}>
+              <i style={{ height: `${Math.max(6, (j.height_cm / top) * 100)}%` }} />
+              <span>{j.height_cm.toFixed(0)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="effort-note">
+        Load is the total change in shin acceleration (/100), measured on the shin, so it is not comparable with
+        chest-worn GPS vests. Jump height = g&middot;t&sup2;/8 from the time in the air; small hops read low.
+      </div>
+    </section>
+  );
+}
 
 /** GPS heatmap: time spent per few-metre cell (blue, darker = longer), touches as dots. North up, to scale. */
 function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
@@ -1044,6 +1093,8 @@ function PerformanceData() {
         </div>
         <HeatmapChart heatmap={snap?.heatmap ?? null} />
       </section>
+
+      <EffortCard snap={snap} />
 
       <section className="card insight-card">
         <div className="section-heading">

@@ -75,6 +75,7 @@ class MockBLEManager(BaseBLEManager):
         self.drop_every = drop_every
         self.status_every = status_every
         self.event_every = event_every
+        self._load_x100 = 0  # mock player load x 100, grows about 9 units a minute while recording
         self.telemetry_every = telemetry_every
         self.raw_samples_per_batch = raw_samples_per_batch
         self.max_attempts = max_attempts
@@ -136,6 +137,7 @@ class MockBLEManager(BaseBLEManager):
                 # The spec says t_ms is milliseconds since session start, so the device clock
                 # restarts with every new recording.
                 self._clock_base_tick = self._tick
+                self._load_x100 = 0  # the firmware resets player load with each recording
                 if self.restart_seq_on_session:
                     self._seq = {s: 0 for s in Stream}
                     self._sent = {s: 0 for s in Stream}
@@ -199,7 +201,8 @@ class MockBLEManager(BaseBLEManager):
     def _emit_status(self) -> None:
         flags = (_FLAG_RAW_ON if self._raw_on else 0) | (
             _FLAG_LOW_BATTERY if self._battery_mv <= _LOW_BATTERY_MV else 0)
-        self._emit_bytes(encode_status(self._dev_state, self._error, flags, self._battery_mv, 215, self._now_ms()))
+        self._emit_bytes(encode_status(self._dev_state, self._error, flags, self._battery_mv, 215, self._now_ms(),
+                                       player_load_x100=self._load_x100))
 
     def _send(self, stream: Stream, payload_for_seq) -> None:
         """Advance this stream's own counter; maybe 'lose' the packet in the air."""
@@ -225,6 +228,7 @@ class MockBLEManager(BaseBLEManager):
             self._emit_status()
 
         if self._dev_state == RECORDING:
+            self._load_x100 += round(900 / 60 * self.interval_s * (0.6 + 0.8 * (t % 10) / 10))
             if self.telemetry_every and t % self.telemetry_every == 0:
                 lat_e7, lon_e7, speed_cm_s = self._mock_position(ts / 1000.0)
                 self._send(Stream.TELEMETRY, lambda seq: encode_telemetry(
@@ -236,7 +240,8 @@ class MockBLEManager(BaseBLEManager):
                 self._send(Stream.EVENT, lambda seq: encode_event(
                     cls, seq, ts, peak_accel_centi_g=1500 + (t % 7) * 50,
                     peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50),
-                    impact_angle_deg=12 + (t % 9) if cls == EventClass.KICK else 35 + (t % 20)))
+                    impact_angle_deg=12 + (t % 9) if cls == EventClass.KICK else 35 + (t % 20),
+                    flight_ms=160 + (t % 7) * 30 if cls == EventClass.HARD_IMPACT else 0))
 
         if self._raw_on:
             n = self.raw_samples_per_batch

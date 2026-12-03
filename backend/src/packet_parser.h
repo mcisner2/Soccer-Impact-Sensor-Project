@@ -18,8 +18,10 @@ namespace parser
     constexpr uint8_t typeTelemetry = 0x03;
     constexpr uint8_t typeRaw = 0x04;
 
-    constexpr size_t statusSize = 12;
-    constexpr size_t eventSize = 15;        // since 11/29: byte 14 = impact angle
+    constexpr size_t statusSize = 16;        // since 12/02: bytes 12-15 = player load x 100
+    constexpr size_t statusSizeLegacy = 12;  // older firmware, no player load
+    constexpr size_t eventSize = 16;        // since 12/02: byte 14 = impact angle, byte 15 = jump flight / 4 ms
+    constexpr size_t eventSizeV15 = 15;     // 11/29 to 12/02 firmware: angle, no flight
     constexpr size_t eventSizeLegacy = 14;  // older firmware, no angle
     constexpr uint8_t impactAngleUnknown = 255;
     constexpr size_t telemetrySize = 20;
@@ -34,6 +36,7 @@ namespace parser
         uint16_t batteryMv;
         int16_t tempDc;  // deci-degrees C, so 253 means 25.3 C
         uint32_t tMs;
+        uint32_t playerLoadX100 = 0;  // this session's player load x 100; 0 = none or older packet
     };
 
     struct EventPacket
@@ -46,6 +49,7 @@ namespace parser
         uint8_t confidence;  // 0-100
         uint8_t flags;
         uint8_t impactAngleDeg = impactAngleUnknown;  // 0-90 deg from head-on; 255 = not measured or legacy packet
+        uint16_t flightMs = 0;                        // jump landings: time in the air; 0 = not a jump or older packet
     };
 
     struct TelemetryPacket

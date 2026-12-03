@@ -75,6 +75,15 @@ export interface Snapshot {
     series: Array<{ t_s: number; mph: number }>;
     estimated_from_gps_speed: boolean;
   };
+  /** Player load (firmware, from the status packet) and jumps (jump-landing events), backend dashboard_state.py */
+  activity: {
+    player_load: number | null;
+    load_per_min: number | null;
+    jumps: number;
+    max_jump_cm: number | null;
+    avg_jump_cm: number | null;
+    jump_list: Array<{ t_s: number; height_cm: number }>;
+  };
   heatmap: Heatmap | null;
   quality: {
     missed_packets: number;

@@ -174,3 +174,27 @@ TEST(PacketParser, RejectsRawShorterThanHeader)
     const std::vector<uint8_t> bytes = {0x04, 0x01, 0x00};
     EXPECT_EQ(parse(bytes.data(), bytes.size()).error, ParseError::BadLength);
 }
+TEST(PacketParser, DecodesStatusWithPlayerLoadAndEventWithFlight)
+{
+    // 16-byte status (since 12/02): player load x 100 = 0x000004D2 = 1234
+    const std::vector<uint8_t> status = {0x01, 0x04, 0x00, 0x00, 0xE0, 0x15, 0xFA, 0x00, 0x88, 0x13, 0x00, 0x00,
+                                         0xD2, 0x04, 0x00, 0x00};
+    ParseResult r = parse(status.data(), status.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const StatusPacket* s = std::get_if<StatusPacket>(&*r.packet);
+    ASSERT_NE(s, nullptr);
+    EXPECT_EQ(s->playerLoadX100, 1234u);
+    // the 12-byte status from older firmware still parses, with no load
+    ParseResult legacy = parse(status.data(), 12);
+    ASSERT_EQ(legacy.error, ParseError::None);
+    EXPECT_EQ(std::get_if<StatusPacket>(&*legacy.packet)->playerLoadX100, 0u);
+
+    // 16-byte event: byte 15 = flight / 4 ms = 50 -> 200 ms
+    const std::vector<uint8_t> ev = {0x02, 0x02, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0xDA, 0x02, 0x90, 0x01, 0x28, 0x00, 0x0A, 0x32};
+    ParseResult re = parse(ev.data(), ev.size());
+    ASSERT_EQ(re.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*re.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->flightMs, 200);
+    EXPECT_EQ(e->impactAngleDeg, 10);
+}

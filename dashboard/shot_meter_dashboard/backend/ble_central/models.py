@@ -89,6 +89,11 @@ class Status:
     battery_mv: int
     temperature_tenths_c: int
     t_ms: int
+    player_load_x100: Optional[int] = None  # this session's player load x 100 (firmware since 12/02); None = older firmware
+
+    @property
+    def player_load(self) -> Optional[float]:
+        return None if self.player_load_x100 is None else self.player_load_x100 / 100.0
 
     @property
     def state_name(self) -> str:
@@ -140,6 +145,15 @@ class Event:
     confidence: int  # 0-100
     flags: int
     impact_angle_deg: Optional[int] = None  # 0-90 deg from head-on (firmware since 11/29); None = not sent or not measured
+    flight_ms: Optional[int] = None  # jump landings: time in the air (firmware since 12/02); 0 = not a jump, None = not sent
+
+    @property
+    def jump_height_cm(self) -> Optional[float]:
+        """Jump height from the flight time, h = g t^2 / 8 (up and down take equal time). None if not a jump."""
+        if not self.flight_ms:
+            return None
+        t = self.flight_ms / 1000.0
+        return 9.81 * t * t / 8.0 * 100.0
 
     @property
     def event_class_name(self) -> str:

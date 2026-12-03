@@ -40,8 +40,8 @@ def test_firmware_vector_event():
 # ---- lengths ----
 
 def test_fixed_lengths_match_spec():
-    assert len(encode_status(3, 0, 0, 4000, 200, 1)) == 12
-    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 15
+    assert len(encode_status(3, 0, 0, 4000, 200, 1)) == 16
+    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 16
     assert len(encode_telemetry(1, 1, 1, 0, 0, 0, 0, 0)) == 20
 
 
@@ -204,8 +204,8 @@ def test_empty_and_truncated_rejected_not_guessed():
         parse(b"")
     full = encode_event(1, 1, 1, 1000, 100, 50)
     with pytest.raises(TooShort) as e:
-        parse(full[:-2])  # 14 bytes would be a valid older-firmware event, so cut two
-    assert (e.value.expected, e.value.got) == (15, 13)
+        parse(full[:-3])  # 15 and 14 bytes are valid older-firmware events, so cut three
+    assert (e.value.expected, e.value.got) == (16, 13)
 
 
 def test_extra_bytes_rejected():
@@ -218,3 +218,31 @@ def test_unknown_packet_type():
         parse(bytes([0x7F] * 12))
     with pytest.raises(UnknownPacketType):
         parse(bytes([0x00] * 12))
+
+
+# ---- player load (status bytes 12-15) and jump flight (event byte 15), since 12/02 ----
+
+def test_status_carries_player_load():
+    p = parse(encode_status(4, 0, 0, 5600, 250, 61000, player_load_x100=1234))
+    assert len(encode_status(4, 0, 0, 5600, 250, 61000)) == 16
+    assert p.player_load_x100 == 1234 and p.player_load == 12.34
+
+
+def test_older_12_byte_status_still_parses_without_load():
+    legacy = struct.pack("<BBBBHhI", 0x01, 3, 0, 0, 5600, 250, 1000)
+    p = parse(legacy)
+    assert p.state_name == "READY" and p.player_load_x100 is None and p.player_load is None
+
+
+def test_event_carries_jump_flight_and_height():
+    p = parse(encode_event(2, 1, 1000, 730, 400, 60, impact_angle_deg=10, flight_ms=200))
+    assert len(encode_event(2, 1, 1000, 730, 400, 60)) == 16
+    assert p.flight_ms == 200
+    assert abs(p.jump_height_cm - 9.81 * 0.2 ** 2 / 8 * 100) < 1e-6     # 4.9 cm
+    assert parse(encode_event(1, 1, 1000, 1500, 900, 90)).jump_height_cm is None
+
+
+def test_15_byte_event_from_the_11_29_firmware_still_parses():
+    v15 = struct.pack("<BBHIHHBBB", 0x02, 1, 9, 5000, 1523, 640, 71, 0, 23)
+    p = parse(v15)
+    assert p.impact_angle_deg == 23 and p.flight_ms is None and p.jump_height_cm is None

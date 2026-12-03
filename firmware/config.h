@@ -110,6 +110,10 @@ namespace config
                                                      // traps 1.1 s after a kick were merged because the leg moved to meet the ball)
     constexpr uint32_t detStillLegKeepMinGapMs = 1000;  // ... but only this far from the stronger hit: at 0.6 to 0.8 s after a
                                                         // kick it is the kicking foot landing (5 false traps in the 11/29 kick drills)
+    // Activity metrics (12/02)
+    constexpr float loadDeadBandG = 0.02f;           // player load: sample-to-sample accel changes under this are noise
+    constexpr float detFlightG = 0.6f;               // jump flight time = longest run under this before a jump landing (the
+                                                     // shin moves in the air, so 0.4 g cuts flights short; 0.6 recovers most)
     // Impact direction (11/29): a laces kick hits the shin head-on (accel along the board's z axis), an inside-foot pass
     // hits it from the side (x). Angle = atan2(|side|, |forward|) of the impact accel with gravity removed. 11/29 live test,
     // one player, in-sample: kicks 1.6 to 25.2 deg, passes over 8.5 g 29.1 to 55.2 deg; rule went from 23/36 to 36/36 correct.
