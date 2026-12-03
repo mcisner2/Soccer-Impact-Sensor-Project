@@ -65,6 +65,7 @@ DetectorParams earlierRules()
     DetectorParams p = DetectorParams::fromConfig();
     p.useStillLegRule = false;
     p.keepTrapsStillLeg = false;
+    p.reportSoftTouches = false;
     return p;
 }
 
@@ -647,6 +648,55 @@ int main()
               "keep-traps (still leg): kick, then a trap 1.1 s later that moved to meet the ball, both kept");
         auto merged = hit(off, 12.0f, 800.0f, 0.5f, 0, kickAt, { { trapAt, 4.8f } });
         CHECK(merged.size() == 1, "keep-traps by the gyro window only: that trap merges into the kick");
+    }
+
+    // 27. soft-touch candidates (config::detReportSoftTouches) and jump landings under 5 g (12/02)
+    {
+        // a single soft hit of `peak` g along z, gravity on y; gyro x = `atDps` for 30 samples up to contact;
+        // `freeFallMs` airborne just before it; nothing after it (no vibration)
+        auto soft = [&](const DetectorParams& params, float peak, float atDps, uint32_t freeFallMs) {
+            Detector det(params);
+            uint32_t ff = freeFallMs * fs / 1000;
+            std::vector<DetectedEvent> out;
+            for (uint32_t i = 0; i < 12 * fs; i++)
+            {
+                ImuSample sample = {};
+                sample.tMs = i * 1000 / fs;
+                sample.accelG[1] = 1.0f;
+                int d = (int)i - (int)kickAt;
+                if (ff > 0 && d < -5 && d >= -5 - (int)ff) sample.accelG[1] = 0.0f;
+                if (d >= -2 && d <= 2) sample.accelG[2] = -peak * (d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : 0.5f));
+                if (d >= -30 && d <= -1) sample.gyroDps[0] = atDps;
+                det.feed(sample);
+                DetectedEvent e;
+                while (det.popEvent(e)) out.push_back(e);
+            }
+            det.flush();
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+            return out;
+        };
+        DetectorParams on = DetectorParams::fromConfig();
+        on.useStillLegRule = true;
+        on.reportSoftTouches = true;
+        on.softTouchMinG = 1.8f;
+        DetectorParams off = on;
+        off.reportSoftTouches = false;
+
+        // 3.2 g of accel along z is ~2.4 g once gravity (on y) is taken off
+        auto still = soft(on, 3.2f, 50.0f, 0);
+        CHECK(still.size() == 1 && still[0].eventClass == EventClass::softTouch && still[0].peakAccelG < 3.5f,
+              "still leg, cushioned, 2.4 g: SOFT_TOUCH candidate");
+        auto moving = soft(on, 3.2f, 600.0f, 0);
+        CHECK(moving.empty(), "same 2.4 g touch with the leg swinging: not reported");
+        auto tiny = soft(on, 2.4f, 50.0f, 0);
+        CHECK(tiny.empty(), "1.6 g (under 1.8 g): not reported");
+        auto offRun = soft(off, 3.2f, 50.0f, 0);
+        CHECK(offRun.empty(), "switch off: nothing under the 3.5 g floor, as before");
+        auto softJump = soft(on, 5.0f, 400.0f, 150);
+        CHECK(softJump.size() == 1 && softJump[0].eventClass == EventClass::hardImpact && softJump[0].peakAccelG < 5.0f
+                  && softJump[0].flightMs > 100.0f,
+              "4 g landing after 150 ms in the air = HARD_IMPACT with a flight time (jump rule now below 5 g)");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

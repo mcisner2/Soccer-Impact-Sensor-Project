@@ -42,7 +42,8 @@ namespace session
         Kick = 1,
         HardImpact = 2,
         Pass = 3,
-        Trap = 4
+        Trap = 4,
+        SoftTouch = 5  // candidate only (firmware 12/02), for labeling; not counted
     };
 
     // Device state code from the Status packet (Interface Specification, section 6.2 / 7).

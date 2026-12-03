@@ -285,3 +285,11 @@ def test_a_session_with_only_marks_is_still_saved(tmp_path):
     db = SessionDatabase(tmp_path / "s.db")
     assert db.save_once(session_with(), summary(), live_test=True,
                         touch_marks=[{"id": 0, "t_ms": 500, "truth": "TRAP"}]) is not None
+
+
+def test_soft_touch_candidates_show_on_the_live_page_and_can_be_labeled():
+    s = session_with(ev(0, 1000, EventClass.SOFT_TOUCH, cg=250, dps=100, conf=10))
+    labels = EventLabels()
+    assert build_live_events(s)[0]["name"] == "SOFT_TOUCH"
+    assert labels.set_truth(s, 0, "TRAP") is True
+    assert labels.truth_map(s) == {0: "TRAP"}

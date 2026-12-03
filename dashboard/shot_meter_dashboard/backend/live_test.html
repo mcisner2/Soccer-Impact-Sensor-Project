@@ -27,6 +27,8 @@
   tr.wrong td { background: #3a2a1a; color: #f0b27a; }
   tr.wrong td.name { text-decoration: line-through; }
   tr.hidden-ev td { opacity: 0.45; font-style: italic; }
+  tr.candidate td { background: #1c1f2e; }
+  tr.candidate td.name { color: #b9a6ff; }
   tr.correct td.name { color: #8fd19e; }
   tr.unlabeled-next td:first-child { box-shadow: inset 3px 0 0 #2b6cb0; }
   td.mark { display: flex; gap: 6px; align-items: center; }
@@ -59,6 +61,7 @@
   <span class="stat">State: <b id="device">--</b></span>
   <span class="stat">Session time: <b id="timer">0:00.000</b></span>
   <span class="stat">Events: <b id="count">0</b></span>
+  <span class="stat" title="Still-leg, cushioned touches under 3.5 g the board reports only for labeling (most missed traps are here). Not counted in accuracy.">Soft-touch candidates: <b id="candCount">0</b></span>
   <span class="stat">Labeled: <b id="labeled">0</b></span>
   <span class="stat">Accuracy: <b id="accuracy">--</b></span>
   <span class="stat" title="Accuracy among labeled events the weak-pass filter does not hide">With filter: <b id="accuracyFiltered">--</b></span>
@@ -89,6 +92,7 @@
   </label>
   <label><input type="checkbox" id="showHidden" checked> Show hidden events (dimmed)</label>
   <label><input type="checkbox" id="onlyUnlabeled"> Only unlabeled events</label>
+  <label><input type="checkbox" id="showCandidates" checked> Show soft-touch candidates</label>
 </div>
 <div id="mount" title="Kicks hit the shin head-on, so their impact angle should be small. If the shin guard turns around the leg, kicks read a larger angle and start coming out as passes (the firmware's limit is 27 deg).">
   <span>Mount check, first 3 hard hits (kick 3 times at the start): <b id="mountStart">waiting</b></span>
@@ -135,6 +139,8 @@
     sort: document.getElementById("sort"),
     onlyFlagged: document.getElementById("onlyFlagged"),
     onlyUnlabeled: document.getElementById("onlyUnlabeled"),
+    showCandidates: document.getElementById("showCandidates"),
+    candCount: document.getElementById("candCount"),
     mountStart: document.getElementById("mountStart"),
     markBtn: document.getElementById("markBtn"),
     markClass: document.getElementById("markClass"),
@@ -215,6 +221,7 @@
 
   function label(idx, truth) {
     if (!ws || ws.readyState !== WebSocket.OPEN) { showNotice("Not connected to the server"); return; }
+    if (truth === "SOFT_TOUCH") { showNotice("A soft-touch candidate needs a class: T trap, M plant/movement, N not a touch, ..."); return; }
     send({ cmd: "label_event", id: idx, truth: truth || "" });
     // show it at once (the server's copy replaces this a moment later), so a second key press moves on to the next event
     const e = events.find((x) => x.idx === idx);
@@ -321,7 +328,10 @@
     els.count.textContent = events.length;
     els.flagged.textContent = events.filter((e) => e.wrong).length;
     els.hiddenCount.textContent = events.filter(isHidden).length;
-    const lab = events.filter((e) => e.truth);
+    const isCand = (e) => e.name === "SOFT_TOUCH";
+    const cands = events.filter(isCand);
+    els.candCount.textContent = cands.length + (cands.length ? " (" + cands.filter((e) => e.truth).length + " labeled)" : "");
+    const lab = events.filter((e) => e.truth && !isCand(e));
     const labShown = lab.filter((e) => !isHidden(e));
     els.labeled.textContent = lab.length + "/" + events.length;
     els.accuracy.textContent = fmtRate(lab.filter((e) => e.truth === e.name).length, lab.length);
@@ -333,17 +343,19 @@
     if (els.onlyFlagged.checked) rows = rows.filter((e) => e.wrong);
     if (!els.showHidden.checked) rows = rows.filter((e) => !isHidden(e));
     if (els.onlyUnlabeled.checked) rows = rows.filter((e) => !e.truth);
+    if (!els.showCandidates.checked) rows = rows.filter((e) => e.name !== "SOFT_TOUCH");
     if (els.sort.value === "newest") rows.reverse();
 
     els.body.textContent = "";
     for (const e of rows) {
       const tr = document.createElement("tr");
-      tr.className = [e.wrong ? "wrong" : "", e.truth && e.truth === e.name ? "correct" : "",
+      tr.className = [e.name === "SOFT_TOUCH" ? "candidate" : "", e.wrong && e.name !== "SOFT_TOUCH" ? "wrong" : "",
+                      e.truth && e.truth === e.name ? "correct" : "",
                       isHidden(e) ? "hidden-ev" : "", next && next.idx === e.idx ? "unlabeled-next" : ""].join(" ").trim();
       addCell(tr, e.idx);
       addCell(tr, fmtClock(e.clock));
       addCell(tr, fmtSession(e.t_ms));
-      addCell(tr, e.name + " (" + e.class + ")", "name");
+      addCell(tr, e.name === "SOFT_TOUCH" ? "soft touch? (candidate)" : e.name + " (" + e.class + ")", "name");
       addCell(tr, e.peak_g.toFixed(2) + " g");
       addCell(tr, e.peak_dps + " dps");
       addCell(tr, e.angle === null || e.angle === undefined ? "--" : e.angle + "\u00b0");
@@ -370,7 +382,7 @@
       }
       sel.value = e.truth || "";
       sel.addEventListener("change", () => label(e.idx, sel.value));
-      td.appendChild(ok);
+      if (e.name !== "SOFT_TOUCH") td.appendChild(ok);  // a candidate has no class to confirm: pick one
       td.appendChild(sel);
       tr.appendChild(td);
 

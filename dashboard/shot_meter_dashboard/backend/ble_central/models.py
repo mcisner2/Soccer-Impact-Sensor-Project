@@ -38,6 +38,8 @@ class EventClass(IntEnum):
     HARD_IMPACT = 2
     PASS = 3
     TRAP = 4
+    SOFT_TOUCH = 5  # candidate only (firmware 12/02): a still-leg, cushioned touch under 3.5 g, for labeling on /live;
+                    # the dashboard leaves these out of every count, list and map
 
 
 EVENT_CLASS_NAMES: Dict[int, str] = {c.value: c.name for c in EventClass}

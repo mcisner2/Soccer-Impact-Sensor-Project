@@ -69,7 +69,8 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
     current_zone = movement_zone(latest_tel.speed_m_s) if latest_tel and latest_tel.has_fix else None
 
     # ---- events ----
-    events = session.events
+    # soft-touch candidates are only for labeling on /live: leave them out of everything the player sees
+    events = [e for e in session.events if e.event_class != EventClass.SOFT_TOUCH]
     kicks = [e for e in events if e.event_class == EventClass.KICK]
     latest_event = events[-1] if events else None
     peak_event = max(events, key=lambda e: e.peak_accel_centi_g) if events else None

@@ -2132,3 +2132,8 @@ button {
   line-height: 1.45;
   color: var(--ink-faint);
 }
+
+/* Home: six tiles in two even rows */
+.metric-grid.six {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}

@@ -236,3 +236,15 @@ def test_activity_comes_from_status_load_and_jump_events():
     assert a["jumps"] == 2 and a["max_jump_cm"] == pytest.approx(11.04, abs=0.01)
     assert [j["height_cm"] for j in a["jump_list"]] == [4.9, 11.0]
     json.dumps(build_snapshot(vm))
+
+
+def test_soft_touch_candidates_are_left_out_of_the_dashboard():
+    from ble_central.models import Event, EventClass
+    vm = fresh_vm()
+    vm.session.events.extend([Event(EventClass.PASS, 0, 1000, 700, 600, 80, 0),
+                              Event(EventClass.SOFT_TOUCH, 1, 2000, 250, 100, 10, 0),
+                              Event(EventClass.SOFT_TOUCH, 2, 3000, 300, 120, 12, 0)])
+    s = build_snapshot(vm)["session"]
+    assert s["events_total"] == 1 and [e["name"] for e in s["events"]] == ["PASS"]
+    assert s["peak_event"]["name"] == "PASS"
+    assert all(e.event_class != EventClass.SOFT_TOUCH for e in vm.recent_events)

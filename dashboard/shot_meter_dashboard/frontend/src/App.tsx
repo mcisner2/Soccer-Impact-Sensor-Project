@@ -506,7 +506,7 @@ function LiveDashboard() {
         </section>
       </div>
 
-      <div className="metric-grid">
+      <div className="metric-grid six">
         <Metric icon="clock" label="Session" value={clock(snap?.session.duration_s ?? 0)} />
         <Metric icon="distance" label="Distance" value={distanceText(snap)} unit="km" />
         <Metric icon="kick" label="Kicks" value={String(snap?.session.kicks ?? 0)} />
@@ -515,6 +515,13 @@ function LiveDashboard() {
           label="Fastest"
           value={snap && snap.movement.series.length > 0 ? snap.movement.max_speed_mph.toFixed(1) : "--"}
           unit="mph"
+        />
+        <Metric icon="activity" label="Player load" value={fixed(snap?.activity.player_load, 1)} />
+        <Metric
+          icon="activity"
+          label="Jumps"
+          value={String(snap?.activity.jumps ?? 0)}
+          unit={snap?.activity.max_jump_cm != null ? `best ${snap.activity.max_jump_cm.toFixed(0)} cm` : undefined}
         />
       </div>
     </div>
