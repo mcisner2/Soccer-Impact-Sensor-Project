@@ -41,6 +41,19 @@ _LOW_BATTERY_MV = 4400  # spec: low-battery warning at <= 4.4 V
 
 
 class MockBLEManager(BaseBLEManager):
+    @staticmethod
+    def _mock_position(t_s: float) -> Tuple[int, int, int]:
+        """A made-up player on a pitch: wanders a 70 x 45 m area, lingers on one wing and around the box.
+        Returns (lat e7, lon e7, speed cm/s) at session time t_s."""
+        lat0, lon0 = 41.6990, -86.2340
+        x = 28.0 * math.sin(0.07 * t_s) + 7.0 * math.sin(0.31 * t_s)      # east, metres
+        y = 15.0 * math.sin(0.11 * t_s + 1.0) + 5.0 * math.sin(0.43 * t_s)  # north, metres
+        dx = 28.0 * 0.07 * math.cos(0.07 * t_s) + 7.0 * 0.31 * math.cos(0.31 * t_s)
+        dy = 15.0 * 0.11 * math.cos(0.11 * t_s + 1.0) + 5.0 * 0.43 * math.cos(0.43 * t_s)
+        lat = lat0 + y / 111320.0
+        lon = lon0 + x / (111320.0 * math.cos(math.radians(lat0)))
+        return round(lat * 1e7), round(lon * 1e7), round(math.hypot(dx, dy) * 100)
+
     def __init__(
         self,
         interval_s: float = 0.2,
@@ -213,10 +226,10 @@ class MockBLEManager(BaseBLEManager):
 
         if self._dev_state == RECORDING:
             if self.telemetry_every and t % self.telemetry_every == 0:
+                lat_e7, lon_e7, speed_cm_s = self._mock_position(ts / 1000.0)
                 self._send(Stream.TELEMETRY, lambda seq: encode_telemetry(
-                    fix_quality=1, seq=seq, t_ms=ts,
-                    lat_e7=300000000 + t * 100, lon_e7=-970000000 - t * 100,
-                    speed_cm_s=200 + (t % 9) * 50, satellites=8, hdop_x10=12))
+                    fix_quality=1, seq=seq, t_ms=ts, lat_e7=lat_e7, lon_e7=lon_e7,
+                    speed_cm_s=speed_cm_s, satellites=8, hdop_x10=12))
 
             if self.event_every and t % self.event_every == 0:
                 cls = [c for c in EventClass if c != EventClass.UNKNOWN][(t // self.event_every) % 4]

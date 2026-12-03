@@ -9,6 +9,7 @@ import {
 import {
   useSensor,
   type Command,
+  type Heatmap,
   type Sensor,
   type SensorEvent,
   type Snapshot,
@@ -665,6 +666,95 @@ function SpeedChart({ series }: { series: Array<{ t_s: number; mph: number }> })
   );
 }
 
+const TOUCH_STYLE: Record<string, { label: string; color: string }> = {
+  KICK: { label: "Kick", color: "var(--gold)" },
+  PASS: { label: "Pass", color: "var(--success)" },
+  TRAP: { label: "Trap", color: "var(--violet)" },
+  HARD_IMPACT: { label: "Hard impact", color: "var(--ink)" },
+};
+
+/** GPS heatmap: time spent per few-metre cell (blue, darker = longer), touches as dots. North up, to scale. */
+function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
+  const [showTouches, setShowTouches] = useState(true);
+  if (!heatmap || heatmap.cells.length === 0) {
+    return (
+      <div className="heatmap heatmap-empty">
+        <span>Waiting for a GPS fix. The map fills in as you move.</span>
+      </div>
+    );
+  }
+  const pad = Math.max(heatmap.cell_m, 2);
+  const w = heatmap.width_m + 2 * pad;
+  const h = heatmap.height_m + 2 * pad;
+  const c = heatmap.cell_m;
+  // a round scale bar about a quarter of the width: 5, 10, 20 or 50 m
+  const bar = [5, 10, 20, 50, 100].find((m) => m >= w / 5) ?? 100;
+  const minutes = heatmap.total_s / 60;
+  const counts: Record<string, number> = {};
+  for (const e of heatmap.events) counts[e.name] = (counts[e.name] ?? 0) + 1;
+  const dot = Math.max(w, h) / 70;
+
+  return (
+    <div className="heatmap">
+      <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Heatmap of ${minutes.toFixed(1)} minutes of GPS positions`}>
+        <rect x="0" y="0" width={w} height={h} className="heatmap-ground" />
+        {heatmap.cells.map(([col, row, s]) => (
+          <rect
+            key={`${col}-${row}`}
+            x={pad + col * c}
+            y={h - pad - (row + 1) * c}
+            width={c}
+            height={c}
+            fill="var(--accent)"
+            fillOpacity={0.12 + 0.78 * Math.sqrt(s / heatmap.max_s)}
+          >
+            <title>{`${s.toFixed(0)} s here`}</title>
+          </rect>
+        ))}
+        {showTouches &&
+          heatmap.events
+            .filter((e) => TOUCH_STYLE[e.name])
+            .map((e, i) => (
+              <circle
+                key={`${e.t_s}-${i}`}
+                cx={pad + e.x}
+                cy={h - pad - e.y}
+                r={dot}
+                fill={TOUCH_STYLE[e.name].color}
+                stroke="var(--surface)"
+                strokeWidth={dot / 3}
+              >
+                <title>{`${TOUCH_STYLE[e.name].label} at ${clock(e.t_s)}`}</title>
+              </circle>
+            ))}
+        <g className="heatmap-scale">
+          <line x1={pad} x2={pad + bar} y1={h - pad / 2} y2={h - pad / 2} strokeWidth={dot / 2} />
+        </g>
+      </svg>
+      <div className="heatmap-meta">
+        <span>{bar} m</span>
+        <span>North up</span>
+        <span>{minutes.toFixed(1)} min tracked</span>
+      </div>
+      {heatmap.events.length > 0 && (
+        <div className="heatmap-legend">
+          <label>
+            <input type="checkbox" checked={showTouches} onChange={(e) => setShowTouches(e.target.checked)} /> Touches
+          </label>
+          {Object.entries(TOUCH_STYLE)
+            .filter(([name]) => counts[name])
+            .map(([name, st]) => (
+              <span key={name}>
+                <i style={{ background: st.color }} />
+                {st.label} {counts[name]}
+              </span>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function eventIcon(e: SensorEvent): IconName {
   return e.name === "KICK" ? "kick" : "imu";
 }
@@ -943,6 +1033,16 @@ function PerformanceData() {
           </div>
         </div>
         <SpeedChart series={movement?.series ?? []} />
+      </section>
+
+      <section className="card insight-card">
+        <div className="section-heading">
+          <div>
+            <div className="section-title">Heatmap</div>
+            <div className="section-subtitle">Where you spent your time, from GPS</div>
+          </div>
+        </div>
+        <HeatmapChart heatmap={snap?.heatmap ?? null} />
       </section>
 
       <section className="card insight-card">

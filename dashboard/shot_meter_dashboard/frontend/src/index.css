@@ -2016,3 +2016,57 @@ button {
 .dashboard-app .activity-name.is-long {
   font-size: clamp(18px, 5.4vw, 30px);
 }
+
+/* ---------- GPS heatmap ---------- */
+.heatmap svg {
+  width: 100%;
+  height: auto;
+  max-height: 340px;
+  display: block;
+  border-radius: 12px;
+}
+.heatmap-ground {
+  fill: var(--success-soft);
+  stroke: var(--line);
+  stroke-width: 0.5;
+}
+.heatmap-scale line {
+  stroke: var(--ink-muted);
+}
+.heatmap-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 140px;
+  border-radius: 12px;
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 16px;
+}
+.heatmap-meta,
+.heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.heatmap-meta span:first-child {
+  font-weight: 600;
+  color: var(--ink);
+}
+.heatmap-legend span,
+.heatmap-legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.heatmap-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}

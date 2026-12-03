@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from .heatmap import build_heatmap
 from .models import ConnectionState, EventClass
 from .view_model import DashboardViewModel
 
@@ -136,6 +137,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
                        for p in _downsample(speed_series, MAX_SERIES_POINTS)],
             "estimated_from_gps_speed": True,
         },
+        "heatmap": build_heatmap(session.telemetry, events),
         "quality": {
             "missed_packets": vm.missed_packet_count,
             "bad_packets": vm.parse_error_count,

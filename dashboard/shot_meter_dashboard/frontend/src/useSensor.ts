@@ -13,6 +13,21 @@ export interface SensorEvent {
   confidence: number;
 }
 
+/** Time spent per grid cell, from GPS (backend ble_central/heatmap.py). Metres, north up, origin at the bottom-left. */
+export interface Heatmap {
+  cell_m: number;
+  cols: number;
+  rows: number;
+  width_m: number;
+  height_m: number;
+  cells: Array<[number, number, number]>; // [column, row, seconds]
+  max_s: number;
+  total_s: number;
+  fixes: number;
+  dropped: number;
+  events: Array<{ x: number; y: number; name: string; t_s: number }>;
+}
+
 export interface Snapshot {
   connection: { state: string; message: string; connected: boolean };
   device: {
@@ -60,6 +75,7 @@ export interface Snapshot {
     series: Array<{ t_s: number; mph: number }>;
     estimated_from_gps_speed: boolean;
   };
+  heatmap: Heatmap | null;
   quality: {
     missed_packets: number;
     bad_packets: number;
