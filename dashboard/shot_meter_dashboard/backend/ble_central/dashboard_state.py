@@ -69,11 +69,13 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
     current_zone = movement_zone(latest_tel.speed_m_s) if latest_tel and latest_tel.has_fix else None
 
     # ---- events ----
-    # soft-touch candidates are only for labeling on /live: leave them out of everything the player sees
-    events = [e for e in session.events if e.event_class != EventClass.SOFT_TOUCH]
+    events = session.events
     kicks = [e for e in events if e.event_class == EventClass.KICK]
     latest_event = events[-1] if events else None
     peak_event = max(events, key=lambda e: e.peak_accel_centi_g) if events else None
+    # fastest swing: kicks and passes only (a trap or a knock has no swing worth showing); older firmware sends none
+    swings = [e for e in events if e.event_class in (EventClass.KICK, EventClass.PASS) and e.swing_dps]
+    fastest_swing = max(swings, key=lambda e: e.swing_dps) if swings else None
 
     # ---- activity: player load (from the latest status packet) and jumps (from jump-landing events) ----
     load = status.player_load if status is not None and (events or session.recording_ms > 0) else None
@@ -88,7 +90,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
         return {
             "seq": e.sequence_number, "t_s": e.t_ms / 1000.0, "class": e.event_class,
             "name": e.event_class_name, "peak_g": e.peak_accel_g, "peak_dps": e.peak_gyro_dps,
-            "confidence": e.confidence,
+            "confidence": e.confidence, "swing_dps": e.swing_dps,
         }
 
     return {
@@ -119,6 +121,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
             "kicks_per_min": (len(kicks) / (duration_s / 60.0)) if duration_s >= 30 else None,
             "peak_g": peak_event.peak_accel_g if peak_event else None,
             "peak_event": event_dict(peak_event) if peak_event else None,
+            "fastest_swing": event_dict(fastest_swing) if fastest_swing else None,
             "latest_event": event_dict(latest_event) if latest_event else None,
             "events": [event_dict(e) for e in events[-MAX_EVENTS_SENT:]][::-1],  # newest first
         },

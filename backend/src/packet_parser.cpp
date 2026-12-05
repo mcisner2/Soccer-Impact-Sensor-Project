@@ -70,6 +70,7 @@ namespace
         p.flags = d[13];
         p.impactAngleDeg = length > parser::eventSizeLegacy ? d[14] : parser::impactAngleUnknown;
         p.flightMs = length > parser::eventSizeV15 ? (uint16_t)(d[15] * 4) : 0;
+        p.swingDps = length >= parser::eventSize ? getU16(d + 16) : 0;
         return p;
     }
 
@@ -128,7 +129,7 @@ namespace parser
                 return ok(parseStatus(data, length));
 
             case typeEvent:
-                if (length != eventSize && length != eventSizeV15 && length != eventSizeLegacy) return fail(ParseError::BadLength);
+                if (length != eventSize && length != eventSizeV16 && length != eventSizeV15 && length != eventSizeLegacy) return fail(ParseError::BadLength);
                 return ok(parseEvent(data, length));
 
             case typeTelemetry:

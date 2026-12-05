@@ -38,8 +38,7 @@ enum class EventClass : uint8_t
     kick = 1,        // spec 6.3 codes
     hardImpact = 2,
     pass = 3,        // a swing with a peak under the kick limit, or a big peak with a swing too slow for a kick
-    trap = 4,        // soft contact with almost no swing: the leg absorbing a ball
-    softTouch = 5    // candidate only (reportSoftTouches): a still-leg, cushioned touch under the soft floor, for labeling
+    trap = 4         // soft contact with almost no swing: the leg absorbing a ball
 };
 
 struct DetectedEvent
@@ -55,6 +54,8 @@ struct DetectedEvent
     float ringG = NAN;              // RMS dynamic accel after contact (vibration); NAN = not computed
     float freeFallMs = 0.0f;        // longest stretch under detFreeFallG shortly before contact
     float flightMs = 0.0f;          // jump landings only: time in the air (under flightG), for jump height = g t^2 / 8
+    float swingDps = NAN;          // swing speed: largest |gyro| from scoreSwingFrom to scoreSwingTo ms before contact (the
+                                   // leg's speed before the ball is hit, contact excluded). NAN = not enough history
     float kickScore = NAN;         // above scoreCutoff = KICK (useKickScore). NAN = not computed (soft hit, no swing, or not enough history)
 };
 
@@ -77,8 +78,6 @@ struct DetectorParams
     bool useStillLegRule;    // classifyPassTrap on: leg still at contact -> HARD_IMPACT (rings, or jump) or TRAP (cushioned)
     float stillLegMaxDps, hardRingMinG, freeFallG, flightG;
     uint32_t stillLegContactMs, ringFromMs, ringToMs, jumpFreeFallMinMs, jumpLookbackMs;
-    bool reportSoftTouches;  // still-leg, cushioned peaks from softTouchMinG up to the soft floor -> SOFT_TOUCH candidates
-    float softTouchMinG;
     bool keepTrapsStillLeg;  // keep-traps also protects soft peaks with a still leg at contact ...
     uint32_t stillLegKeepMinGapMs;  // ... at least this far from the stronger peak
     bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
@@ -137,6 +136,7 @@ class Detector
         float freeFallBefore(uint32_t peakIndex, uint32_t oldestKept, float thresholdG) const;
         bool impactVector(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx, float out[3]) const;
         float kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, uint32_t lastIdx) const;
+        float swingPeak(uint32_t peakIndex, uint32_t oldestKept) const;
 
         DetectorParams cfg;
         float floorG;  // lowest threshold the detector will use

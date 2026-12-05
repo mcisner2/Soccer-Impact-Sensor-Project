@@ -45,7 +45,8 @@ CREATE TABLE IF NOT EXISTS events (
     flags          INTEGER NOT NULL,
     wrong          INTEGER NOT NULL DEFAULT 0,
     truth          TEXT,
-    impact_angle   INTEGER
+    impact_angle   INTEGER,
+    swing_dps      INTEGER
 );
 CREATE TABLE IF NOT EXISTS touch_marks (
     session_id     INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -87,6 +88,7 @@ class SessionDatabase:
             _ensure_column(conn, "events", "wrong", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "truth", "TEXT")
             _ensure_column(conn, "events", "impact_angle", "INTEGER")
+            _ensure_column(conn, "events", "swing_dps", "INTEGER")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path)
@@ -125,11 +127,11 @@ class SessionDatabase:
             session_id = cur.lastrowid
             conn.executemany(
                 "INSERT INTO events (session_id, seq, t_ms, event_class, peak_accel_cg, peak_gyro_dps,"
-                " confidence, flags, wrong, truth, impact_angle) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 " confidence, flags, wrong, truth, impact_angle, swing_dps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (session_id, e.sequence_number, e.t_ms, int(e.event_class), e.peak_accel_centi_g,
                      e.peak_gyro_dps, e.confidence, e.flags, 1 if i in wrong else 0, truth.get(i),
-                     e.impact_angle_deg)
+                     e.impact_angle_deg, e.swing_dps)
                     for i, e in enumerate(session.events)
                 ],
             )

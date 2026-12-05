@@ -197,4 +197,18 @@ TEST(PacketParser, DecodesStatusWithPlayerLoadAndEventWithFlight)
     ASSERT_NE(e, nullptr);
     EXPECT_EQ(e->flightMs, 200);
     EXPECT_EQ(e->impactAngleDeg, 10);
+    EXPECT_EQ(e->swingDps, 0);  // 16-byte packet from 12/02 firmware: no swing speed
+}
+TEST(PacketParser, DecodesEventWithSwingSpeed)
+{
+    // 18-byte event (since 12/05): bytes 16-17 = swing speed, 0x061F = 1567 dps
+    const std::vector<uint8_t> ev = {0x02, 0x01, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x8E, 0x0A, 0x2F, 0x07, 0x64, 0x00,
+                                     0x05, 0x00, 0x1F, 0x06};
+    ParseResult r = parse(ev.data(), ev.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*r.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->swingDps, 1567);
+    EXPECT_EQ(e->impactAngleDeg, 5);
+    EXPECT_EQ(parse(ev.data(), 17).error, ParseError::BadLength);
 }

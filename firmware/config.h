@@ -110,11 +110,6 @@ namespace config
                                                      // traps 1.1 s after a kick were merged because the leg moved to meet the ball)
     constexpr uint32_t detStillLegKeepMinGapMs = 1000;  // ... but only this far from the stronger hit: at 0.6 to 0.8 s after a
                                                         // kick it is the kicking foot landing (5 false traps in the 11/29 kick drills)
-    // Soft-touch candidates (12/02): most missed traps were 1.8 to 3.0 g with a still leg and little vibration, under the
-    // 3.5 g floor. Footsteps and settling touches look the same (1 to 3.5 a minute in drills with no traps), so they are
-    // not called TRAP: they are reported as SOFT_TOUCH (class 5) for labeling on /live only; the dashboard ignores them.
-    constexpr bool detReportSoftTouches = true;      // false = nothing under the soft floor is reported, as before 12/02
-    constexpr float detSoftTouchMinG = 1.8f;         // lowest peak reported as a soft-touch candidate
     // Activity metrics (12/02)
     constexpr float loadDeadBandG = 0.02f;           // player load: sample-to-sample accel changes under this are noise
     constexpr float detFlightG = 0.6f;               // jump flight time = longest run under this before a jump landing (the

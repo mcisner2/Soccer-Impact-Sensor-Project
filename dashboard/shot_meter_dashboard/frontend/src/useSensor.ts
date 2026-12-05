@@ -11,6 +11,8 @@ export interface SensorEvent {
   peak_g: number;
   peak_dps: number;
   confidence: number;
+  /** fastest shin rotation 150 to 10 ms before contact (firmware since 12/05); null = not sent */
+  swing_dps: number | null;
 }
 
 /** Time spent per grid cell, from GPS (backend ble_central/heatmap.py). Metres, north up, origin at the bottom-left. */
@@ -52,6 +54,8 @@ export interface Snapshot {
     kicks_per_min: number | null;
     peak_g: number | null;
     peak_event: SensorEvent | null;
+    /** fastest kick or pass swing; null = none yet, or older firmware */
+    fastest_swing: SensorEvent | null;
     latest_event: SensorEvent | null;
     events: SensorEvent[];
   };

@@ -10,7 +10,7 @@ from typing import Callable, List, Optional
 
 from .ble_manager import BLEManaging
 from .commands import Command
-from .models import ConnectionState, Event, EventClass, Session, Status, Telemetry
+from .models import ConnectionState, Event, Session, Status, Telemetry
 from .packet_parser import PacketParseError, parse
 from .session_store import SessionStore
 
@@ -116,7 +116,7 @@ class DashboardViewModel:
     # --- events / GPS ---
     @property
     def recent_events(self) -> List[Event]:
-        return [e for e in self._store.session.events if e.event_class != EventClass.SOFT_TOUCH][-5:]
+        return self._store.session.events[-5:]
 
     @property
     def latest_telemetry(self) -> Optional[Telemetry]:

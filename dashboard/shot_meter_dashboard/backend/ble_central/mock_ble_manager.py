@@ -241,7 +241,8 @@ class MockBLEManager(BaseBLEManager):
                     cls, seq, ts, peak_accel_centi_g=1500 + (t % 7) * 50,
                     peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50),
                     impact_angle_deg=12 + (t % 9) if cls == EventClass.KICK else 35 + (t % 20),
-                    flight_ms=160 + (t % 7) * 30 if cls == EventClass.HARD_IMPACT else 0))
+                    flight_ms=160 + (t % 7) * 30 if cls == EventClass.HARD_IMPACT else 0,
+                    swing_dps={EventClass.KICK: 1400, EventClass.PASS: 700}.get(cls, 120) + (t % 5) * 40))
 
         if self._raw_on:
             n = self.raw_samples_per_batch

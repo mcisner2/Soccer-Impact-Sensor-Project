@@ -47,6 +47,7 @@ namespace packets
         out[13] = in.flags;
         out[14] = in.impactAngleDeg;
         out[15] = in.flight4Ms;
+        putU16(out + 16, in.swingDps);
         return eventSize;
     }
 

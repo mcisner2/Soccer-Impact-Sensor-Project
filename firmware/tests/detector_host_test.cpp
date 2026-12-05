@@ -65,7 +65,6 @@ DetectorParams earlierRules()
     DetectorParams p = DetectorParams::fromConfig();
     p.useStillLegRule = false;
     p.keepTrapsStillLeg = false;
-    p.reportSoftTouches = false;
     return p;
 }
 
@@ -650,7 +649,7 @@ int main()
         CHECK(merged.size() == 1, "keep-traps by the gyro window only: that trap merges into the kick");
     }
 
-    // 27. soft-touch candidates (config::detReportSoftTouches) and jump landings under 5 g (12/02)
+    // 27. jump landings under 5 g (12/02); nothing under the 3.5 g soft floor is reported
     {
         // a single soft hit of `peak` g along z, gravity on y; gyro x = `atDps` for 30 samples up to contact;
         // `freeFallMs` airborne just before it; nothing after it (no vibration)
@@ -678,25 +677,40 @@ int main()
         };
         DetectorParams on = DetectorParams::fromConfig();
         on.useStillLegRule = true;
-        on.reportSoftTouches = true;
-        on.softTouchMinG = 1.8f;
-        DetectorParams off = on;
-        off.reportSoftTouches = false;
 
         // 3.2 g of accel along z is ~2.4 g once gravity (on y) is taken off
         auto still = soft(on, 3.2f, 50.0f, 0);
-        CHECK(still.size() == 1 && still[0].eventClass == EventClass::softTouch && still[0].peakAccelG < 3.5f,
-              "still leg, cushioned, 2.4 g: SOFT_TOUCH candidate");
-        auto moving = soft(on, 3.2f, 600.0f, 0);
-        CHECK(moving.empty(), "same 2.4 g touch with the leg swinging: not reported");
-        auto tiny = soft(on, 2.4f, 50.0f, 0);
-        CHECK(tiny.empty(), "1.6 g (under 1.8 g): not reported");
-        auto offRun = soft(off, 3.2f, 50.0f, 0);
-        CHECK(offRun.empty(), "switch off: nothing under the 3.5 g floor, as before");
+        CHECK(still.empty(), "still leg, cushioned, 2.4 g (under the 3.5 g floor): not reported");
         auto softJump = soft(on, 5.0f, 400.0f, 150);
         CHECK(softJump.size() == 1 && softJump[0].eventClass == EventClass::hardImpact && softJump[0].peakAccelG < 5.0f
                   && softJump[0].flightMs > 100.0f,
               "4 g landing after 150 ms in the air = HARD_IMPACT with a flight time (jump rule now below 5 g)");
+    }
+
+    // 28. swing speed (12/05): largest |gyro| from 150 to 10 ms before contact, contact and after left out
+    {
+        DetectorParams p = DetectorParams::fromConfig();
+        Detector det(p);
+        std::vector<DetectedEvent> out;
+        for (uint32_t i = 0; i < 12 * fs; i++)
+        {
+            ImuSample sample = {};
+            sample.tMs = i * 1000 / fs;
+            sample.accelG[1] = 1.0f;
+            int d = (int)i - (int)kickAt;
+            if (d >= -2 && d <= 2) sample.accelG[2] = -12.0f * (d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : 0.5f));
+            if (d >= -30 && d <= -3) sample.gyroDps[0] = 900.0f;  // the swing
+            if (d == -15) sample.gyroDps[0] = 1100.0f;            // its fastest moment
+            if (d >= 0 && d <= 5) sample.gyroDps[0] = 3000.0f;    // the knock spinning the shin: not swing
+            det.feed(sample);
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+        }
+        det.flush();
+        DetectedEvent e;
+        while (det.popEvent(e)) out.push_back(e);
+        CHECK(out.size() == 1 && fabsf(out[0].swingDps - 1100.0f) < 0.5f && out[0].peakGyroDps >= 3000.0f,
+              "swing speed = fastest gyro before contact (1100 dps), not the 3000 dps knock after it");
     }
 
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");

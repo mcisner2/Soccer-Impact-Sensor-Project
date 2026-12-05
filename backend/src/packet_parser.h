@@ -20,7 +20,8 @@ namespace parser
 
     constexpr size_t statusSize = 16;        // since 12/02: bytes 12-15 = player load x 100
     constexpr size_t statusSizeLegacy = 12;  // older firmware, no player load
-    constexpr size_t eventSize = 16;        // since 12/02: byte 14 = impact angle, byte 15 = jump flight / 4 ms
+    constexpr size_t eventSize = 18;        // since 12/05: bytes 16-17 = swing speed (dps)
+    constexpr size_t eventSizeV16 = 16;     // 12/02 to 12/05 firmware: byte 14 = impact angle, byte 15 = jump flight / 4 ms
     constexpr size_t eventSizeV15 = 15;     // 11/29 to 12/02 firmware: angle, no flight
     constexpr size_t eventSizeLegacy = 14;  // older firmware, no angle
     constexpr uint8_t impactAngleUnknown = 255;
@@ -50,6 +51,7 @@ namespace parser
         uint8_t flags;
         uint8_t impactAngleDeg = impactAngleUnknown;  // 0-90 deg from head-on; 255 = not measured or legacy packet
         uint16_t flightMs = 0;                        // jump landings: time in the air; 0 = not a jump or older packet
+        uint16_t swingDps = 0;                        // largest |gyro| 150 to 10 ms before contact; 0 = not measured or older packet
     };
 
     struct TelemetryPacket

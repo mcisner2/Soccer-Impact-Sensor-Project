@@ -41,7 +41,7 @@ def test_firmware_vector_event():
 
 def test_fixed_lengths_match_spec():
     assert len(encode_status(3, 0, 0, 4000, 200, 1)) == 16
-    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 16
+    assert len(encode_event(1, 1, 1, 1000, 100, 50)) == 18
     assert len(encode_telemetry(1, 1, 1, 0, 0, 0, 0, 0)) == 20
 
 
@@ -204,8 +204,10 @@ def test_empty_and_truncated_rejected_not_guessed():
         parse(b"")
     full = encode_event(1, 1, 1, 1000, 100, 50)
     with pytest.raises(TooShort) as e:
-        parse(full[:-3])  # 15 and 14 bytes are valid older-firmware events, so cut three
-    assert (e.value.expected, e.value.got) == (16, 13)
+        parse(full[:-5])  # 16, 15 and 14 bytes are valid older-firmware events, so cut five
+    assert (e.value.expected, e.value.got) == (18, 13)
+    with pytest.raises(TooShort):
+        parse(full[:-1])  # 17 bytes: half a swing speed
 
 
 def test_extra_bytes_rejected():
@@ -236,7 +238,7 @@ def test_older_12_byte_status_still_parses_without_load():
 
 def test_event_carries_jump_flight_and_height():
     p = parse(encode_event(2, 1, 1000, 730, 400, 60, impact_angle_deg=10, flight_ms=200))
-    assert len(encode_event(2, 1, 1000, 730, 400, 60)) == 16
+    assert len(encode_event(2, 1, 1000, 730, 400, 60)) == 18
     assert p.flight_ms == 200
     assert abs(p.jump_height_cm - 9.81 * 0.2 ** 2 / 8 * 100) < 1e-6     # 4.9 cm
     assert parse(encode_event(1, 1, 1000, 1500, 900, 90)).jump_height_cm is None
@@ -246,3 +248,17 @@ def test_15_byte_event_from_the_11_29_firmware_still_parses():
     v15 = struct.pack("<BBHIHHBBB", 0x02, 1, 9, 5000, 1523, 640, 71, 0, 23)
     p = parse(v15)
     assert p.impact_angle_deg == 23 and p.flight_ms is None and p.jump_height_cm is None
+
+
+# ---- swing speed (event bytes 16-17), since 12/05 ----
+
+def test_event_carries_swing_speed():
+    p = parse(encode_event(1, 1, 1000, 2701, 1567, 100, impact_angle_deg=5, swing_dps=1480))
+    assert p.swing_dps == 1480
+    assert parse(encode_event(1, 1, 1000, 2701, 1567, 100)).swing_dps is None  # 0 on the wire = not measured
+
+
+def test_16_byte_event_from_the_12_02_firmware_still_parses_without_swing():
+    v16 = struct.pack("<BBHIHHBBBB", 0x02, 2, 9, 5000, 730, 400, 60, 0, 10, 50)
+    p = parse(v16)
+    assert p.flight_ms == 200 and p.impact_angle_deg == 10 and p.swing_dps is None

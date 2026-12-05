@@ -37,7 +37,6 @@ namespace
             case EventClass::kick: return "KICK";
             case EventClass::pass: return "PASS";
             case EventClass::trap: return "TRAP";
-            case EventClass::softTouch: return "SOFT_TOUCH";
             case EventClass::hardImpact: return "HARD_IMPACT";
             default: return "UNKNOWN";
         }

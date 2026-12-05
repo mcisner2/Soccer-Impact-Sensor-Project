@@ -251,6 +251,7 @@ void loop()
         eventFields.peakGyroDps = (uint16_t)min(detected.peakGyroDps + 0.5f, 65535.0f);
         eventFields.confidence = (uint8_t)min(detected.confidence * 100.0f + 0.5f, 100.0f);  // detector gives 0 to 1, the packet wants 0 to 100
         eventFields.flight4Ms = (uint8_t)min(detected.flightMs / 4.0f + 0.5f, 255.0f);  // jump landings only, else 0
+        eventFields.swingDps = isnan(detected.swingDps) ? 0 : (uint16_t)min(detected.swingDps + 0.5f, 65535.0f);  // 0 = not measured
         eventFields.impactAngleDeg = detected.impactAngleDeg < 0.0f ? packets::impactAngleUnknown
                                                                     : (uint8_t)min(detected.impactAngleDeg + 0.5f, 90.0f);  // for the dashboard's mount check
 

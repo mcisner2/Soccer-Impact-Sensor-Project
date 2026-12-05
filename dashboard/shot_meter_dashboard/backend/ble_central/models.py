@@ -1,6 +1,5 @@
 """Data models: what the rest of the app works with (matches Ed's interface spec)."""
 from __future__ import annotations
-
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum, IntEnum
@@ -38,8 +37,6 @@ class EventClass(IntEnum):
     HARD_IMPACT = 2
     PASS = 3
     TRAP = 4
-    SOFT_TOUCH = 5  # candidate only (firmware 12/02): a still-leg, cushioned touch under 3.5 g, for labeling on /live;
-                    # the dashboard leaves these out of every count, list and map
 
 
 EVENT_CLASS_NAMES: Dict[int, str] = {c.value: c.name for c in EventClass}
@@ -148,7 +145,8 @@ class Event:
     flags: int
     impact_angle_deg: Optional[int] = None  # 0-90 deg from head-on (firmware since 11/29); None = not sent or not measured
     flight_ms: Optional[int] = None  # jump landings: time in the air (firmware since 12/02); 0 = not a jump, None = not sent
-
+    swing_dps: Optional[int] = None  # swing speed: fastest shin rotation 150 to 10 ms before contact (firmware since 12/05);
+                                     # None = not sent or not measured
     @property
     def jump_height_cm(self) -> Optional[float]:
         """Jump height from the flight time, h = g t^2 / 8 (up and down take equal time). None if not a jump."""

@@ -238,13 +238,21 @@ def test_activity_comes_from_status_load_and_jump_events():
     json.dumps(build_snapshot(vm))
 
 
-def test_soft_touch_candidates_are_left_out_of_the_dashboard():
+def test_fastest_swing_is_the_fastest_kick_or_pass():
     from ble_central.models import Event, EventClass
     vm = fresh_vm()
-    vm.session.events.extend([Event(EventClass.PASS, 0, 1000, 700, 600, 80, 0),
-                              Event(EventClass.SOFT_TOUCH, 1, 2000, 250, 100, 10, 0),
-                              Event(EventClass.SOFT_TOUCH, 2, 3000, 300, 120, 12, 0)])
+    vm.session.events.extend([Event(EventClass.PASS, 0, 1000, 450, 700, 80, 0, swing_dps=690),
+                              Event(EventClass.KICK, 1, 2000, 3000, 1900, 100, 0, swing_dps=1500),
+                              Event(EventClass.HARD_IMPACT, 2, 3000, 800, 2500, 70, 0, swing_dps=2400),  # a knock: no swing
+                              Event(EventClass.KICK, 3, 4000, 2600, 1500, 100, 0)])  # older firmware: no swing speed
     s = build_snapshot(vm)["session"]
-    assert s["events_total"] == 1 and [e["name"] for e in s["events"]] == ["PASS"]
-    assert s["peak_event"]["name"] == "PASS"
-    assert all(e.event_class != EventClass.SOFT_TOUCH for e in vm.recent_events)
+    assert s["fastest_swing"]["seq"] == 1 and s["fastest_swing"]["swing_dps"] == 1500
+    assert [e["swing_dps"] for e in s["events"]] == [None, 2400, 1500, 690]  # newest first
+    json.dumps(build_snapshot(vm))
+
+
+def test_no_fastest_swing_without_swing_speeds():
+    from ble_central.models import Event, EventClass
+    vm = fresh_vm()
+    vm.session.events.append(Event(EventClass.KICK, 0, 1000, 2600, 1500, 100, 0))
+    assert build_snapshot(vm)["session"]["fastest_swing"] is None

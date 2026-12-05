@@ -196,6 +196,15 @@ function fixed(value: number | null | undefined, digits: number, empty = "--"): 
   return value === null || value === undefined ? empty : value.toFixed(digits);
 }
 
+/** The fastest kick or pass swing still shown by the weak-pass filter (the server's pick, unless that one is hidden). */
+function fastestSwing(snap: Snapshot | null, minPassConf: number): SensorEvent | null {
+  const server = snap?.session.fastest_swing ?? null;
+  if (server && !isHiddenEvent(server, minPassConf)) return server;
+  return (snap?.session.events ?? [])
+    .filter((e) => (e.name === "KICK" || e.name === "PASS") && e.swing_dps != null && !isHiddenEvent(e, minPassConf))
+    .reduce<SensorEvent | null>((best, e) => (!best || (e.swing_dps ?? 0) > (best.swing_dps ?? 0) ? e : best), null);
+}
+
 function distanceText(snap: Snapshot | null): string {
   if (!snap || snap.movement.series.length === 0) return "--";
   const km = snap.movement.distance_km;
@@ -446,15 +455,9 @@ function LiveDashboard() {
   else if (snap.device.state) activity = snap.device.state.replace("_", " ");
 
   const [minPassConf] = useMinPassConfidence();
-  const serverPeak = snap?.session.peak_event ?? null;
-  // same filter as the Performance screen: if the server's peak is a hidden weak pass, use the tallest shown event
-  const peak =
-    serverPeak && !isHiddenEvent(serverPeak, minPassConf)
-      ? serverPeak
-      : (snap?.session.events ?? [])
-          .filter((e) => !isHiddenEvent(e, minPassConf))
-          .reduce<SensorEvent | null>((best, e) => (!best || e.peak_g > best.peak_g ? e : best), null);
-  const ringPct = peak ? Math.min(100, (peak.peak_g / 60) * 100) : 0;
+  // headline = swing speed (shin rotation before contact), not peak g: peak g mixes the swing with the knock and clips at 30 g
+  const swing = fastestSwing(snap, minPassConf);
+  const ringPct = swing?.swing_dps != null ? Math.min(100, (swing.swing_dps / 2000) * 100) : 0;
 
   return (
     <div className="screen-content home-screen">
@@ -491,13 +494,13 @@ function LiveDashboard() {
           <div className="shot-score">
             <div className="score-ring" style={{ "--pct": `${ringPct}%` } as CSSProperties}>
               <span>
-                {peak ? peak.peak_g.toFixed(0) : "--"}
-                <small>peak g</small>
+                {fixed(swing?.swing_dps, 0)}
+                <small>swing °/s</small>
               </span>
             </div>
             <div className="score-copy">
               <strong>
-                {peak ? `Hardest impact: ${prettyName(peak.name)}` : "No impacts yet"}
+                {swing ? `Fastest swing: ${prettyName(swing.name)}` : "No kicks or passes yet"}
               </strong>
               <span>{controls.hint}</span>
             </div>
@@ -565,7 +568,7 @@ function SessionSummary({ onViewData }: { onViewData: () => void }) {
           unit="mph"
         />
         <Metric icon="kick" label="Kicks" value={String(snap?.session.kicks ?? 0)} />
-        <Metric icon="imu" label="Peak impact" value={fixed(snap?.session.peak_g, 1)} unit="g" />
+        <Metric icon="imu" label="Fastest swing" value={fixed(snap?.session.fastest_swing?.swing_dps, 0)} unit="°/s" />
         <Metric icon="activity" label="Player load" value={fixed(snap?.activity.player_load, 1)} />
         <Metric icon="activity" label="Best jump" value={fixed(snap?.activity.max_jump_cm, 0)} unit="cm" />
       </div>
@@ -966,11 +969,7 @@ function PerformanceData() {
   const session = snap?.session;
   const visibleEvents = (session?.events ?? []).filter((e) => !isHiddenEvent(e, minPassConf));
   const hiddenCount = (session?.events.length ?? 0) - visibleEvents.length;
-  // the server picks the peak from every event; if that one is hidden, use the tallest event still shown
-  const peakEvent =
-    session?.peak_event && !isHiddenEvent(session.peak_event, minPassConf)
-      ? session.peak_event
-      : visibleEvents.reduce<SensorEvent | null>((best, e) => (!best || e.peak_g > best.peak_g ? e : best), null);
+  const swing = fastestSwing(snap, minPassConf);
   const totalMoved = movement ? ZONES.reduce((n, z) => n + movement.seconds[z], 0) : 0;
   const hasMovement = !!movement && totalMoved > 0;
 
@@ -1003,7 +1002,7 @@ function PerformanceData() {
       icon: eventIcon(e),
       kick: e.name === "KICK",
       title: prettyName(e.name),
-      meta: `${e.peak_g.toFixed(1)} g · ${e.peak_dps.toFixed(0)} °/s · ${e.confidence}% sure`,
+      meta: `${e.swing_dps != null ? `${e.swing_dps} °/s swing · ` : ""}${e.peak_g.toFixed(1)} g · ${e.confidence}% sure`,
       time: clock(e.t_s),
     });
   });
@@ -1030,10 +1029,10 @@ function PerformanceData() {
 
       <section className="data-hero">
         <div>
-          <span>PEAK IMPACT</span>
-          <strong>{fixed(peakEvent?.peak_g, 1)}</strong>
+          <span>FASTEST SWING</span>
+          <strong>{fixed(swing?.swing_dps, 0)}</strong>
           <small>
-            {peakEvent ? `${prettyName(peakEvent.name)} · g-force` : "No impacts yet"}
+            {swing ? `${prettyName(swing.name)} · °/s shin rotation before contact` : "No kicks or passes yet"}
             {hiddenCount > 0 ? ` · ${hiddenCount} weak ${hiddenCount === 1 ? "pass" : "passes"} hidden` : ""}
           </small>
         </div>

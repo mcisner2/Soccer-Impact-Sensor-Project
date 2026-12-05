@@ -4,9 +4,10 @@ Wire format (Ed's interface spec). Everything is little-endian; byte 0 is the ty
 
   Status    0x01  16 bytes  type, state, error, flags, battery_mV u16, temp_tenthsC i16, t_ms u32, player_load_x100 u32
                             (12 bytes before 12/02, still accepted)
-  Event     0x02  16 bytes  type, class, seq u16, t_ms u32, peak_accel_centi_g u16,
+  Event     0x02  18 bytes  type, class, seq u16, t_ms u32, peak_accel_centi_g u16,
                             peak_gyro_dps u16, confidence u8 (0-100), flags u8, impact_angle_deg u8 (255 = none),
-                            flight u8 in 4 ms steps (0 = not a jump); 14 and 15 byte events from older firmware parse too
+                            flight u8 in 4 ms steps (0 = not a jump), swing_dps u16 (0 = not measured, since 12/05);
+                            14, 15 and 16 byte events from older firmware parse too
   Telemetry 0x03  20 bytes  type, fix_quality, seq u16, t_ms u32, lat_e7 i32, lon_e7 i32,
                             speed_cm_s u16, satellites u8, hdop_x10 u8
   Raw       0x04  variable  header 8 bytes: type, sample_count u8, seq u16, t_ms u32 (first sample)
@@ -29,7 +30,8 @@ TYPE_RAW = 0x04
 
 _STATUS = struct.Struct("<BBBBHhII")     # 16 bytes: ... t_ms, player load x 100 (since 12/02)
 _STATUS_LEGACY = struct.Struct("<BBBBHhI")  # 12 bytes: older firmware, no player load
-_EVENT = struct.Struct("<BBHIHHBBBB")    # 16 bytes: ... confidence, flags, impact_angle_deg, flight / 4 ms (since 12/02)
+_EVENT = struct.Struct("<BBHIHHBBBBH")   # 18 bytes: ... impact_angle_deg, flight / 4 ms, swing_dps (since 12/05)
+_EVENT_V16 = struct.Struct("<BBHIHHBBBB")  # 16 bytes: 12/02 to 12/05 firmware, no swing speed
 _EVENT_V15 = struct.Struct("<BBHIHHBBB")  # 15 bytes: 11/29 to 12/02 firmware, no flight time
 _EVENT_LEGACY = struct.Struct("<BBHIHHBB")  # 14 bytes: older firmware, no angle
 ANGLE_UNKNOWN = 255
@@ -86,6 +88,11 @@ def parse(payload: bytes) -> Packet:
         _t, state, error, flags, mv, temp, t_ms = _STATUS_LEGACY.unpack(payload)
         return Status(state, error, flags, mv, temp, t_ms)
 
+    if packet_type == TYPE_EVENT and len(payload) == _EVENT_V16.size:
+        _t, cls, seq, t_ms, accel, gyro, conf, flags, angle, flight4 = _EVENT_V16.unpack(payload)
+        _check_event(conf, angle)
+        return Event(cls, seq, t_ms, accel, gyro, conf, flags, None if angle == ANGLE_UNKNOWN else angle, flight4 * 4)
+
     if packet_type == TYPE_EVENT and len(payload) == _EVENT_V15.size:
         _t, cls, seq, t_ms, accel, gyro, conf, flags, angle = _EVENT_V15.unpack(payload)
         if conf > 100:
@@ -113,17 +120,22 @@ def parse(payload: bytes) -> Packet:
         return Status(state, error, flags, mv, temp, t_ms, load)
 
     if packet_type == TYPE_EVENT:
-        _t, cls, seq, t_ms, accel, gyro, conf, flags, angle, flight4 = _EVENT.unpack(payload)
-        if conf > 100:
-            raise InvalidValue(f"confidence {conf} is outside 0-100")
-        if angle > 90 and angle != ANGLE_UNKNOWN:
-            raise InvalidValue(f"impact angle {angle} is outside 0-90")
+        _t, cls, seq, t_ms, accel, gyro, conf, flags, angle, flight4, swing = _EVENT.unpack(payload)
+        _check_event(conf, angle)
         # Unknown class values are kept (shown as CLASS_<n>) rather than dropping a real event.
-        return Event(cls, seq, t_ms, accel, gyro, conf, flags, None if angle == ANGLE_UNKNOWN else angle, flight4 * 4)
+        return Event(cls, seq, t_ms, accel, gyro, conf, flags, None if angle == ANGLE_UNKNOWN else angle, flight4 * 4,
+                     swing or None)
 
     # TYPE_TELEMETRY
     _t, fix, seq, t_ms, lat, lon, speed, sats, hdop = _TELEMETRY.unpack(payload)
     return Telemetry(fix, seq, t_ms, lat, lon, speed, sats, hdop)
+
+
+def _check_event(conf: int, angle: int) -> None:
+    if conf > 100:
+        raise InvalidValue(f"confidence {conf} is outside 0-100")
+    if angle > 90 and angle != ANGLE_UNKNOWN:
+        raise InvalidValue(f"impact angle {angle} is outside 0-90")
 
 
 def _parse_raw(payload: bytes) -> RawBatch:
@@ -152,10 +164,11 @@ def encode_status(state: int, error_code: int, flags: int, battery_mv: int,
 
 def encode_event(event_class: int, seq: int, t_ms: int, peak_accel_centi_g: int,
                  peak_gyro_dps: int, confidence: int, flags: int = 0,
-                 impact_angle_deg: Optional[int] = None, flight_ms: int = 0) -> bytes:
+                 impact_angle_deg: Optional[int] = None, flight_ms: int = 0, swing_dps: int = 0) -> bytes:
     angle = ANGLE_UNKNOWN if impact_angle_deg is None else impact_angle_deg
     return _EVENT.pack(TYPE_EVENT, int(event_class), seq & 0xFFFF, t_ms & 0xFFFFFFFF,
-                       peak_accel_centi_g, peak_gyro_dps, confidence, flags, angle, min(255, round(flight_ms / 4)))
+                       peak_accel_centi_g, peak_gyro_dps, confidence, flags, angle, min(255, round(flight_ms / 4)),
+                       min(65535, swing_dps))
 
 
 def encode_telemetry(fix_quality: int, seq: int, t_ms: int, lat_e7: int, lon_e7: int,

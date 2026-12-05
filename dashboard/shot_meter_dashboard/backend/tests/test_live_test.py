@@ -287,9 +287,6 @@ def test_a_session_with_only_marks_is_still_saved(tmp_path):
                         touch_marks=[{"id": 0, "t_ms": 500, "truth": "TRAP"}]) is not None
 
 
-def test_soft_touch_candidates_show_on_the_live_page_and_can_be_labeled():
-    s = session_with(ev(0, 1000, EventClass.SOFT_TOUCH, cg=250, dps=100, conf=10))
-    labels = EventLabels()
-    assert build_live_events(s)[0]["name"] == "SOFT_TOUCH"
-    assert labels.set_truth(s, 0, "TRAP") is True
-    assert labels.truth_map(s) == {0: "TRAP"}
+def test_live_events_carry_swing_speed():
+    s = session_with(Event(EventClass.KICK, 0, 1000, 2701, 1567, 100, 0, 5, 0, 1480))
+    assert build_live_events(s)[0]["swing_dps"] == 1480

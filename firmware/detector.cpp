@@ -71,8 +71,6 @@ DetectorParams DetectorParams::fromConfig()
     p.flightG = config::detFlightG;
     p.jumpFreeFallMinMs = config::detJumpFreeFallMinMs;
     p.jumpLookbackMs = config::detJumpLookbackMs;
-    p.reportSoftTouches = config::detReportSoftTouches;
-    p.softTouchMinG = config::detSoftTouchMinG;
     p.keepTrapsStillLeg = config::detKeepTrapsStillLeg;
     p.stillLegKeepMinGapMs = config::detStillLegKeepMinGapMs;
     p.keepTraps = config::detKeepTraps;
@@ -113,11 +111,6 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
     floorG = cfg.classifyPassTrap && cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
-    // soft-touch candidates need peaks below the soft floor too; they need the still-leg measurements to be classified
-    if (cfg.classifyPassTrap && cfg.useStillLegRule && cfg.reportSoftTouches && cfg.softTouchMinG < floorG)
-    {
-        floorG = cfg.softTouchMinG;
-    }
 
     // keep everything inside the fixed buffers
     if (refractorySamples < 1) refractorySamples = 1;
@@ -229,28 +222,6 @@ void Detector::onPeak(uint32_t peakIndex, float height)
     if (!fromData && height < cfg.minPeakG)
     {
         return;  // warm-up: with no baseline yet, the soft floor could fire on ordinary vibration, so only strong peaks count
-    }
-
-    // Soft-touch candidates (peaks under the soft floor, only with reportSoftTouches) must not change anything else:
-    // a stomp's ringing is a run of ~2 g peaks, which would fill the cluster and force it to be decided before the
-    // ringing is measured. A sub-floor peak within stillLegKeepMinGap of a stronger peak in the run would be merged into
-    // it anyway, so it is ignored; and sub-floor peaks never take more than half the cluster.
-    float softFloor = cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
-    if (height < softFloor && clusterCount > 0 && peakIndex - cluster[clusterCount - 1].index < refractorySamples)
-    {
-        size_t subFloor = 0;
-        for (size_t k = 0; k < clusterCount; k++)
-        {
-            if (cluster[k].height >= softFloor && peakIndex - cluster[k].index < stillLegKeepMinGapSamples)
-            {
-                return;
-            }
-            if (cluster[k].height < softFloor) subFloor++;
-        }
-        if (subFloor >= maxClusterPeaks / 2)
-        {
-            return;
-        }
     }
 
     if (clusterCount > 0 && peakIndex - cluster[clusterCount - 1].index >= refractorySamples)
@@ -368,22 +339,9 @@ void Detector::resolveCluster(uint32_t lastIdx)
             atContact = swingAtContact(peak.index, oldestKept);
             ring = ringAfter(peak.index, lastIdx);
             freeFall = freeFallBefore(peak.index, oldestKept, cfg.freeFallG);
-            float softFloor = cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
-            if (peakG < softFloor)
-            {
-                // only possible with reportSoftTouches (it lowers the floor): report still-leg, cushioned touches as
-                // candidates for labeling, drop the rest so nothing else changes
-                bool candidate = !isnan(atContact) && atContact < cfg.stillLegMaxDps && !isnan(ring) && ring <= cfg.hardRingMinG;
-                if (!candidate)
-                {
-                    continue;
-                }
-                cls = EventClass::softTouch;
-                stillLegDecided = true;
-            }
             // a jump landing at any height above the soft floor (12/02: a 4.2 g landing after 191 ms in the air was missed
             // at 5 g); no pass or kick in 120 had even 20 ms of free fall before it
-            else if (freeFall >= (float)cfg.jumpFreeFallMinMs)
+            if (freeFall >= (float)cfg.jumpFreeFallMinMs)
             {
                 cls = EventClass::hardImpact;  // landing from a jump or hop
                 stillLegDecided = true;
@@ -444,6 +402,7 @@ void Detector::resolveCluster(uint32_t lastIdx)
         e.thresholdG = peak.threshold;
         e.impactAngleDeg = angle >= 0.0f ? angle : impactAngle(peak.index, oldestKept, lastIdx);  // reported for every event, for tuning
         e.kickScore = score;
+        e.swingDps = swingPeak(peak.index, oldestKept);
         e.swingAtContactDps = atContact;
         e.ringG = ring;
         e.freeFallMs = freeFall;
@@ -656,6 +615,23 @@ float Detector::kickScore(uint32_t peakIndex, float peakG, uint32_t oldestKept, 
     float side = fabsf(d[cfg.angleSideAxis]);
     return cfg.scoreBias + cfg.scoreWPeak * peakG + cfg.scoreWFwd * fwd + cfg.scoreWSide * side
          + cfg.scoreWGx * swing[0] + cfg.scoreWGy * swing[1] + cfg.scoreWGz * swing[2];
+}
+
+// Swing speed (12/05): largest |gyro| from scoreSwingFrom to scoreSwingTo ms before contact, the same window as the kick
+// score's gx/gy/gz. Leaves out contact and after, where the knock itself spins the shin (a 3325 dps peak on 12/03).
+// NAN if the history does not reach back that far (start of a session).
+float Detector::swingPeak(uint32_t peakIndex, uint32_t oldestKept) const
+{
+    if (peakIndex < scoreSwingFromSamples || peakIndex - scoreSwingFromSamples < oldestKept)
+    {
+        return NAN;
+    }
+    float best = 0.0f;
+    for (uint32_t j = peakIndex - scoreSwingFromSamples; j < peakIndex - scoreSwingToSamples; j++)
+    {
+        best = fmaxf(best, gyroMag[j % historySamples]);
+    }
+    return best;
 }
 
 // Direction of the impact: mean accel around the peak minus the mean accel shortly before it (gravity plus the slow
