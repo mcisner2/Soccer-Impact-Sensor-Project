@@ -40,6 +40,7 @@ Going from fake to real is one line in `main.py`.
 python server.py --mock             # fake sensor, already recording: open http://localhost:8765
 python server.py --mock --manual    # fake sensor you drive yourself: press Calibrate, then Start session
 python server.py --real             # the real Group3Sensor
+python server.py --real --raw-log   # ...and save every raw IMU sample to raw_logs/raw_<start time>.txt
 ```
 
 The built front end is picked up from `../frontend/dist`. To work on the front end with hot reload, run
@@ -72,9 +73,8 @@ firmware version, history across sessions.
 
 ## Open items (need a decision from the team)
 
-1. **Event classes conflict.** The firmware owner's list is 1 kick, 2 pass, 3 trap, 4 ground impact (used here).
-   Ed's spec v0.1 says 0 UNKNOWN, 1 KICK, 2 HARD_IMPACT. Class 2 is different in the two. The parser accepts any
-   class value, so no event is lost; only the display names change. Edit `EventClass` in `models.py` once decided.
+1. **Event classes (resolved).** The firmware's peak detector is the source of truth: 1 KICK, 2 HARD_IMPACT,
+   3 PASS, 4 TRAP (`firmware/detector.h`, spec 6.3). `EventClass` in `models.py` matches it.
 2. **Sequence numbers on a new recording:** does the firmware restart them? The spec doesn't say. Handled either way.
 3. **Battery:** the spec reports battery only as `battery_mv` in Status (NiMH pack, warning <= 4.4 V, critical <= 4.0 V)
    and doesn't mention the standard Battery Level characteristic. The app uses it if present and works without it.

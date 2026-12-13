@@ -15,8 +15,10 @@ namespace packets
     constexpr uint8_t typeTelemetry = 0x03;
     constexpr uint8_t typeRaw = 0x04;
 
-    constexpr size_t statusSize = 12;
-    constexpr size_t eventSize = 14;
+    constexpr size_t statusSize = 16;  // 12 until 12/02; bytes 12-15 = player load x 100
+    constexpr size_t eventSize = 18;  // 14 until 11/29; byte 14 = impact angle; byte 15 = jump flight time / 4 ms (12/02);
+                                      // bytes 16-17 = swing speed in dps (12/05)
+    constexpr uint8_t impactAngleUnknown = 255;
     constexpr size_t telemetrySize = 20;
     constexpr size_t rawHeaderSize = 8;
     constexpr size_t rawSampleSize = 14;
@@ -44,6 +46,7 @@ namespace packets
         uint16_t batteryMv;
         int16_t tempDc;
         uint32_t tMs;
+        uint32_t playerLoadX100;  // this session's player load x 100 (playerLoad.h); 0 before the first session
     };
 
     struct EventFields
@@ -55,6 +58,9 @@ namespace packets
         uint16_t peakGyroDps;
         uint8_t confidence;
         uint8_t flags;
+        uint8_t impactAngleDeg;  // 0-90 deg from head-on (detector.h), impactAngleUnknown = not measured
+        uint8_t flight4Ms;       // jump landings: time in the air in 4 ms steps (0-1020 ms); 0 = not a jump
+        uint16_t swingDps;       // largest |gyro| 150 to 10 ms before contact; 0 = not measured
     };
 
     struct TelemetryFields

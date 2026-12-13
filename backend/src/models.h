@@ -32,20 +32,17 @@ namespace session
         return static_cast<size_t>(s);
     }
 
-    // Known event classes.
-    //
-    // CONFLICT TO RESOLVE: the firmware owner's list is 1 kick, 2 pass, 3 trap, 4 ground impact
-    // (used here). Ed's Interface Specification v0.1 says 0 UNKNOWN, 1 KICK, 2 HARD_IMPACT and
-    // treats pass/trap as a later refinement. Class 2 therefore means different things in the two
-    // documents. The parser accepts ANY class value (never drops an event over it); only the
-    // display names below depend on this table.
+    // Known event classes: the numbers the firmware's peak detector sends (firmware/detector.h,
+    // spec 6.3): 1 KICK, 2 HARD_IMPACT, 3 PASS, 4 TRAP. Same table as the Python dashboard's models.py.
+    // The parser accepts ANY class value (never drops an event over it); only the display names
+    // below depend on this table.
     enum class EventClass : uint8_t
     {
         Unknown = 0,
         Kick = 1,
-        Pass = 2,
-        Trap = 3,
-        GroundImpact = 4
+        HardImpact = 2,
+        Pass = 3,
+        Trap = 4
     };
 
     // Device state code from the Status packet (Interface Specification, section 6.2 / 7).

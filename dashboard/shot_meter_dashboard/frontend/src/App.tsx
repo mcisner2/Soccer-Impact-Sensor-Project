@@ -9,11 +9,13 @@ import {
 import {
   useSensor,
   type Command,
+  type Heatmap,
   type Sensor,
   type SensorEvent,
   type Snapshot,
   type Zone,
 } from "./useSensor";
+import { isHiddenEvent, useMinPassConfidence } from "./eventFilter";
 
 type Screen = "home" | "sessions" | "data";
 
@@ -192,6 +194,15 @@ function prettyName(name: string): string {
 
 function fixed(value: number | null | undefined, digits: number, empty = "--"): string {
   return value === null || value === undefined ? empty : value.toFixed(digits);
+}
+
+/** The fastest kick or pass swing still shown by the weak-pass filter (the server's pick, unless that one is hidden). */
+function fastestSwing(snap: Snapshot | null, minPassConf: number): SensorEvent | null {
+  const server = snap?.session.fastest_swing ?? null;
+  if (server && !isHiddenEvent(server, minPassConf)) return server;
+  return (snap?.session.events ?? [])
+    .filter((e) => (e.name === "KICK" || e.name === "PASS") && e.swing_dps != null && !isHiddenEvent(e, minPassConf))
+    .reduce<SensorEvent | null>((best, e) => (!best || (e.swing_dps ?? 0) > (best.swing_dps ?? 0) ? e : best), null);
 }
 
 function distanceText(snap: Snapshot | null): string {
@@ -443,8 +454,10 @@ function LiveDashboard() {
   else if (snap.device.state === "BOOT" || snap.device.state === "SENSOR_INIT") activity = "NOT CALIBRATED";
   else if (snap.device.state) activity = snap.device.state.replace("_", " ");
 
-  const peak = snap?.session.peak_event ?? null;
-  const ringPct = peak ? Math.min(100, (peak.peak_g / 60) * 100) : 0;
+  const [minPassConf] = useMinPassConfidence();
+  // headline = swing speed (shin rotation before contact), not peak g: peak g mixes the swing with the knock and clips at 30 g
+  const swing = fastestSwing(snap, minPassConf);
+  const ringPct = swing?.swing_dps != null ? Math.min(100, (swing.swing_dps / 2000) * 100) : 0;
 
   return (
     <div className="screen-content home-screen">
@@ -481,13 +494,13 @@ function LiveDashboard() {
           <div className="shot-score">
             <div className="score-ring" style={{ "--pct": `${ringPct}%` } as CSSProperties}>
               <span>
-                {peak ? peak.peak_g.toFixed(0) : "--"}
-                <small>peak g</small>
+                {fixed(swing?.swing_dps, 0)}
+                <small>swing °/s</small>
               </span>
             </div>
             <div className="score-copy">
               <strong>
-                {peak ? `Hardest impact: ${prettyName(peak.name)}` : "No impacts yet"}
+                {swing ? `Fastest swing: ${prettyName(swing.name)}` : "No kicks or passes yet"}
               </strong>
               <span>{controls.hint}</span>
             </div>
@@ -496,7 +509,7 @@ function LiveDashboard() {
         </section>
       </div>
 
-      <div className="metric-grid">
+      <div className="metric-grid six">
         <Metric icon="clock" label="Session" value={clock(snap?.session.duration_s ?? 0)} />
         <Metric icon="distance" label="Distance" value={distanceText(snap)} unit="km" />
         <Metric icon="kick" label="Kicks" value={String(snap?.session.kicks ?? 0)} />
@@ -505,6 +518,13 @@ function LiveDashboard() {
           label="Fastest"
           value={snap && snap.movement.series.length > 0 ? snap.movement.max_speed_mph.toFixed(1) : "--"}
           unit="mph"
+        />
+        <Metric icon="activity" label="Player load" value={fixed(snap?.activity.player_load, 1)} />
+        <Metric
+          icon="activity"
+          label="Jumps"
+          value={String(snap?.activity.jumps ?? 0)}
+          unit={snap?.activity.max_jump_cm != null ? `best ${snap.activity.max_jump_cm.toFixed(0)} cm` : undefined}
         />
       </div>
     </div>
@@ -548,7 +568,9 @@ function SessionSummary({ onViewData }: { onViewData: () => void }) {
           unit="mph"
         />
         <Metric icon="kick" label="Kicks" value={String(snap?.session.kicks ?? 0)} />
-        <Metric icon="imu" label="Peak impact" value={fixed(snap?.session.peak_g, 1)} unit="g" />
+        <Metric icon="imu" label="Fastest swing" value={fixed(snap?.session.fastest_swing?.swing_dps, 0)} unit="°/s" />
+        <Metric icon="activity" label="Player load" value={fixed(snap?.activity.player_load, 1)} />
+        <Metric icon="activity" label="Best jump" value={fixed(snap?.activity.max_jump_cm, 0)} unit="cm" />
       </div>
 
       <section className="card movement-card">
@@ -656,6 +678,214 @@ function SpeedChart({ series }: { series: Array<{ t_s: number; mph: number }> })
   );
 }
 
+const TOUCH_STYLE: Record<string, { label: string; color: string }> = {
+  KICK: { label: "Kick", color: "var(--gold)" },
+  PASS: { label: "Pass", color: "var(--success)" },
+  TRAP: { label: "Trap", color: "var(--violet)" },
+  HARD_IMPACT: { label: "Hard impact", color: "var(--ink)" },
+};
+
+/** Effort: player load (how much the shin was shaken about, from the IMU) and jumps (height from time in the air). */
+function EffortCard({ snap }: { snap: Snapshot | null }) {
+  const a = snap?.activity;
+  const recent = (a?.jump_list ?? []).slice(-12);
+  const top = Math.max(10, ...recent.map((j) => j.height_cm));
+  return (
+    <section className="card insight-card">
+      <div className="section-heading">
+        <div>
+          <div className="section-title">Effort</div>
+          <div className="section-subtitle">From the motion sensor, works without GPS</div>
+        </div>
+      </div>
+      <div className="effort-grid">
+        <div>
+          <span className="effort-label">Player load</span>
+          <strong>{a?.player_load != null ? a.player_load.toFixed(1) : "--"}</strong>
+          <small>{a?.load_per_min != null ? `${a.load_per_min.toFixed(1)} per min` : "per min after 30 s"}</small>
+        </div>
+        <div>
+          <span className="effort-label">Jumps</span>
+          <strong>{a ? a.jumps : 0}</strong>
+          <small>
+            {a?.max_jump_cm != null
+              ? `best ${a.max_jump_cm.toFixed(0)} cm, avg ${(a.avg_jump_cm ?? 0).toFixed(0)} cm`
+              : "none yet"}
+          </small>
+        </div>
+      </div>
+      {recent.length > 0 && (
+        <div className="jump-bars" aria-label="Recent jump heights">
+          {recent.map((j, i) => (
+            <div key={`${j.t_s}-${i}`} title={`${j.height_cm.toFixed(1)} cm at ${clock(j.t_s)}`}>
+              <i style={{ height: `${Math.max(6, (j.height_cm / top) * 100)}%` }} />
+              <span>{j.height_cm.toFixed(0)}</span>
+            </div>
+          ))}
+        </div>
+      )}
+      <div className="effort-note">
+        Load is the total change in shin acceleration (/100), measured on the shin, so it is not comparable with
+        chest-worn GPS vests. Jump height = g&middot;t&sup2;/8 from the time in the air; small hops read low.
+      </div>
+    </section>
+  );
+}
+
+/** Pitch markings at their standard sizes (clamped to small fields), in field metres; toSvg maps a field point. */
+function FieldLines({ length, width, toSvg, stroke }: {
+  length: number;
+  width: number;
+  toSvg: (x: number, y: number) => [number, number];
+  stroke: number;
+}) {
+  const cy = width / 2;
+  const boxDepth = Math.min(16.5, length / 6);
+  const boxHalf = Math.min(20.16, width / 2 - 2);
+  const goalDepth = Math.min(5.5, boxDepth / 2);
+  const goalHalf = Math.min(9.16, boxHalf / 2);
+  const spot = Math.min(11, boxDepth * 0.67);
+  const r = Math.min(9.15, width / 6);
+  const line = (x1: number, y1: number, x2: number, y2: number, key: string) => {
+    const [a, b] = toSvg(x1, y1);
+    const [c, d] = toSvg(x2, y2);
+    return <line key={key} x1={a} y1={b} x2={c} y2={d} />;
+  };
+  const rect = (x1: number, y1: number, x2: number, y2: number, key: string) => {
+    const [a, b] = toSvg(x1, y2);
+    const [c, d] = toSvg(x2, y1);
+    return <rect key={key} x={Math.min(a, c)} y={Math.min(b, d)} width={Math.abs(c - a)} height={Math.abs(d - b)} />;
+  };
+  const dot = (x: number, y: number, key: string) => {
+    const [a, b] = toSvg(x, y);
+    return <circle key={key} cx={a} cy={b} r={stroke * 1.6} className="field-spot" />;
+  };
+  const [ccx, ccy] = toSvg(length / 2, cy);
+  const ends = [0, 1].map((end) => {
+    const sign = end === 0 ? 1 : -1;
+    const x0 = end === 0 ? 0 : length;
+    const ax = x0 + sign * boxDepth;
+    const spotX = x0 + sign * spot;
+    // penalty arc: the part of the circle round the spot that lies outside the box
+    const dy = Math.sqrt(Math.max(r * r - (boxDepth - spot) ** 2, 0));
+    const [p1x, p1y] = toSvg(ax, cy - dy);
+    const [p2x, p2y] = toSvg(ax, cy + dy);
+    return (
+      <g key={`end${end}`}>
+        {rect(Math.min(x0, ax), cy - boxHalf, Math.max(x0, ax), cy + boxHalf, "box")}
+        {rect(Math.min(x0, x0 + sign * goalDepth), cy - goalHalf, Math.max(x0, x0 + sign * goalDepth), cy + goalHalf, "six")}
+        {rect(Math.min(x0, x0 - sign * 1.5), cy - 3.66, Math.max(x0, x0 - sign * 1.5), cy + 3.66, "goal")}
+        {dot(spotX, cy, "spot")}
+        {dy > 0 && <path d={`M ${p1x} ${p1y} A ${r} ${r} 0 0 ${end === 0 ? 0 : 1} ${p2x} ${p2y}`} />}
+      </g>
+    );
+  });
+  return (
+    <g className="field-lines" strokeWidth={stroke}>
+      {rect(0, 0, length, width, "outline")}
+      {line(length / 2, 0, length / 2, width, "half")}
+      <circle cx={ccx} cy={ccy} r={r} />
+      {dot(length / 2, cy, "centre")}
+      {ends}
+    </g>
+  );
+}
+
+/** GPS heatmap: time spent per few-metre cell (blue, darker = longer), touches as dots. To scale: on the saved field
+ * the pitch is drawn lengthways with its lines, anywhere else north is up. */
+function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
+  const [showTouches, setShowTouches] = useState(true);
+  if (!heatmap || heatmap.cells.length === 0) {
+    return (
+      <div className="heatmap heatmap-empty">
+        <span>Waiting for a GPS fix. The map fills in as you move.</span>
+      </div>
+    );
+  }
+  const pad = Math.max(heatmap.cell_m, 2);
+  const w = heatmap.width_m + 2 * pad;
+  const h = heatmap.height_m + 2 * pad;
+  const c = heatmap.cell_m;
+  // a round scale bar about a quarter of the width: 5, 10, 20 or 50 m
+  const bar = [5, 10, 20, 50, 100].find((m) => m >= w / 5) ?? 100;
+  const minutes = heatmap.total_s / 60;
+  const counts: Record<string, number> = {};
+  for (const e of heatmap.events) counts[e.name] = (counts[e.name] ?? 0) + 1;
+  const dot = Math.max(w, h) / 70;
+  const field = heatmap.field ?? null;
+  const toSvg = (fx: number, fy: number): [number, number] =>
+    field ? [pad + field.x + fx, h - pad - (field.y + fy)] : [0, 0];
+
+  return (
+    <div className="heatmap">
+      <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Heatmap of ${minutes.toFixed(1)} minutes of GPS positions`}>
+        <rect x="0" y="0" width={w} height={h} className={field ? "heatmap-ground field-ground" : "heatmap-ground"} />
+        {field && (
+          <FieldLines length={field.length_m} width={field.width_m} toSvg={toSvg} stroke={Math.max(w, h) / 400} />
+        )}
+        {heatmap.cells.map(([col, row, s]) => (
+          <rect
+            key={`${col}-${row}`}
+            x={pad + col * c}
+            y={h - pad - (row + 1) * c}
+            width={c}
+            height={c}
+            fill="var(--accent)"
+            fillOpacity={0.12 + 0.78 * Math.sqrt(s / heatmap.max_s)}
+          >
+            <title>{`${s.toFixed(0)} s here`}</title>
+          </rect>
+        ))}
+        {showTouches &&
+          heatmap.events
+            .filter((e) => TOUCH_STYLE[e.name])
+            .map((e, i) => (
+              <circle
+                key={`${e.t_s}-${i}`}
+                cx={pad + e.x}
+                cy={h - pad - e.y}
+                r={dot}
+                fill={TOUCH_STYLE[e.name].color}
+                stroke="var(--surface)"
+                strokeWidth={dot / 3}
+              >
+                <title>{`${TOUCH_STYLE[e.name].label} at ${clock(e.t_s)}`}</title>
+              </circle>
+            ))}
+        <g className="heatmap-scale">
+          <line x1={pad} x2={pad + bar} y1={h - pad / 2} y2={h - pad / 2} strokeWidth={dot / 2} />
+        </g>
+      </svg>
+      <div className="heatmap-meta">
+        <span>{bar} m</span>
+        {field ? (
+          <span>
+            {field.name}, {field.length_m.toFixed(0)} &times; {field.width_m.toFixed(0)} m
+          </span>
+        ) : (
+          <span>North up{heatmap.field_elsewhere ? ` (not on ${heatmap.field_elsewhere})` : ""}</span>
+        )}
+        <span>{minutes.toFixed(1)} min tracked</span>
+      </div>
+      {heatmap.events.length > 0 && (
+        <div className="heatmap-legend">
+          <label>
+            <input type="checkbox" checked={showTouches} onChange={(e) => setShowTouches(e.target.checked)} /> Touches
+          </label>
+          {Object.entries(TOUCH_STYLE)
+            .filter(([name]) => counts[name])
+            .map(([name, st]) => (
+              <span key={name}>
+                <i style={{ background: st.color }} />
+                {st.label} {counts[name]}
+              </span>
+            ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 function eventIcon(e: SensorEvent): IconName {
   return e.name === "KICK" ? "kick" : "imu";
 }
@@ -704,6 +934,7 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
   ];
 
   const controls = getControls(sensor);
+  const [minPassConf, setMinPassConf] = useMinPassConfidence();
 
   return (
     <div className="screen-content diagnostics-screen">
@@ -743,6 +974,31 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
           </div>
         ))}
       </section>
+      <div className="settings-label">EVENT FILTER</div>
+      <section className="card diagnostics-list">
+        <div className="diagnostic-row">
+          <span className="sensor-icon">
+            <Icon name="kick" size={17} />
+          </span>
+          <div>
+            <strong>Hide weak passes</strong>
+            <small>PASS events below this confidence are hidden. 0 shows everything. Kicks and hard impacts always show.</small>
+          </div>
+          <label className="diagnostic-status">
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={5}
+              value={minPassConf}
+              onChange={(e) => setMinPassConf(Number(e.target.value))}
+              aria-label="Minimum confidence for PASS events"
+              style={{ width: "4.5em", font: "inherit", padding: "2px 6px", borderRadius: 6, border: "1px solid var(--line)" }}
+            />{" "}
+            %
+          </label>
+        </div>
+      </section>
       {link === "open" && (
         <div className="control-row diagnostics-actions">
           {connected ? (
@@ -776,12 +1032,16 @@ function DeviceDiagnostics({ onClose }: { onClose: () => void }) {
 function PerformanceData() {
   const { snap } = useSensorData();
   const [showDiagnostics, setShowDiagnostics] = useState(false);
+  const [minPassConf] = useMinPassConfidence();
   if (showDiagnostics) {
     return <DeviceDiagnostics onClose={() => setShowDiagnostics(false)} />;
   }
 
   const movement = snap?.movement;
   const session = snap?.session;
+  const visibleEvents = (session?.events ?? []).filter((e) => !isHiddenEvent(e, minPassConf));
+  const hiddenCount = (session?.events.length ?? 0) - visibleEvents.length;
+  const swing = fastestSwing(snap, minPassConf);
   const totalMoved = movement ? ZONES.reduce((n, z) => n + movement.seconds[z], 0) : 0;
   const hasMovement = !!movement && totalMoved > 0;
 
@@ -808,13 +1068,13 @@ function PerformanceData() {
       time: clock(movement.max_speed_t_s),
     });
   }
-  (session?.events ?? []).slice(0, 6).forEach((e) => {
+  visibleEvents.slice(0, 6).forEach((e) => {
     timeline.push({
       key: `ev-${e.seq}-${e.t_s}`,
       icon: eventIcon(e),
       kick: e.name === "KICK",
       title: prettyName(e.name),
-      meta: `${e.peak_g.toFixed(1)} g · ${e.peak_dps.toFixed(0)} °/s · ${e.confidence}% sure`,
+      meta: `${e.swing_dps != null ? `${e.swing_dps} °/s swing · ` : ""}${e.peak_g.toFixed(1)} g · ${e.confidence}% sure`,
       time: clock(e.t_s),
     });
   });
@@ -841,9 +1101,12 @@ function PerformanceData() {
 
       <section className="data-hero">
         <div>
-          <span>PEAK IMPACT</span>
-          <strong>{fixed(session?.peak_g, 1)}</strong>
-          <small>{session?.peak_event ? `${prettyName(session.peak_event.name)} · g-force` : "No impacts yet"}</small>
+          <span>FASTEST SWING</span>
+          <strong>{fixed(swing?.swing_dps, 0)}</strong>
+          <small>
+            {swing ? `${prettyName(swing.name)} · °/s shin rotation before contact` : "No kicks or passes yet"}
+            {hiddenCount > 0 ? ` · ${hiddenCount} weak ${hiddenCount === 1 ? "pass" : "passes"} hidden` : ""}
+          </small>
         </div>
         <div className="data-hero-stats">
           <span><strong>{distanceText(snap)}</strong> km</span>
@@ -898,6 +1161,18 @@ function PerformanceData() {
         </div>
         <SpeedChart series={movement?.series ?? []} />
       </section>
+
+      <section className="card insight-card">
+        <div className="section-heading">
+          <div>
+            <div className="section-title">Heatmap</div>
+            <div className="section-subtitle">Where you spent your time, from GPS</div>
+          </div>
+        </div>
+        <HeatmapChart heatmap={snap?.heatmap ?? null} />
+      </section>
+
+      <EffortCard snap={snap} />
 
       <section className="card insight-card">
         <div className="section-heading">

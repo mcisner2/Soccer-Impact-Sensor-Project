@@ -11,6 +11,27 @@ export interface SensorEvent {
   peak_g: number;
   peak_dps: number;
   confidence: number;
+  /** fastest shin rotation 150 to 10 ms before contact (firmware since 12/05); null = not sent */
+  swing_dps: number | null;
+}
+
+/** Time spent per grid cell, from GPS (backend ble_central/heatmap.py). Metres, north up, origin at the bottom-left. */
+export interface Heatmap {
+  cell_m: number;
+  cols: number;
+  rows: number;
+  width_m: number;
+  height_m: number;
+  cells: Array<[number, number, number]>; // [column, row, seconds]
+  max_s: number;
+  total_s: number;
+  fixes: number;
+  dropped: number;
+  events: Array<{ x: number; y: number; name: string; t_s: number }>;
+  /** Saved field, in grid metres: runs from (x, y) to (x + length_m, y + width_m). null = plain north-up map. */
+  field?: { name: string; length_m: number; width_m: number; x: number; y: number; off_field: number } | null;
+  /** Name of the saved field when this session was somewhere else. */
+  field_elsewhere?: string | null;
 }
 
 export interface Snapshot {
@@ -37,6 +58,8 @@ export interface Snapshot {
     kicks_per_min: number | null;
     peak_g: number | null;
     peak_event: SensorEvent | null;
+    /** fastest kick or pass swing; null = none yet, or older firmware */
+    fastest_swing: SensorEvent | null;
     latest_event: SensorEvent | null;
     events: SensorEvent[];
   };
@@ -60,6 +83,16 @@ export interface Snapshot {
     series: Array<{ t_s: number; mph: number }>;
     estimated_from_gps_speed: boolean;
   };
+  /** Player load (firmware, from the status packet) and jumps (jump-landing events), backend dashboard_state.py */
+  activity: {
+    player_load: number | null;
+    load_per_min: number | null;
+    jumps: number;
+    max_jump_cm: number | null;
+    avg_jump_cm: number | null;
+    jump_list: Array<{ t_s: number; height_cm: number }>;
+  };
+  heatmap: Heatmap | null;
   quality: {
     missed_packets: number;
     bad_packets: number;

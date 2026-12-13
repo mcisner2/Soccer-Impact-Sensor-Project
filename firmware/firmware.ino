@@ -1,6 +1,6 @@
 // firmware.ino
-// Step 7: the session state machine runs everything. Calibration is still a placeholder, replaced
-// by Edward's module later. The peak detector is Edward's (detector.h / detector.cpp).
+// Step 8: the session state machine runs everything. Calibration (calibration.h / .cpp, spec 5.1) and the
+// peak detector (detector.h / .cpp, spec 5.2) are Edward's modules.
 
 #include "config.h"
 #include "imu.h"
@@ -12,6 +12,7 @@
 #include "sessionController.h"
 #include "calibration.h"
 #include "detector.h"
+#include "playerLoad.h"
 
 Sampler sampler;
 BatteryMonitor battery;
@@ -39,6 +40,8 @@ uint32_t eventsSent = 0;
 uint32_t rawPacketsSent = 0;
 uint32_t rawSendRetries = 0;
 
+PlayerLoad playerLoad;  // this session's player load, sent in every status packet
+
 void onImuSample(const ImuSample& sample)
 {
     lastTempC = sample.tempC;
@@ -49,6 +52,7 @@ void onImuSample(const ImuSample& sample)
     if (recording && !wasRecording)
     {
         detector.reset();  // new recording: forget the last session's threshold history
+        playerLoad.reset();
     }
     else if (!recording && wasRecording)
     {
@@ -61,9 +65,13 @@ void onImuSample(const ImuSample& sample)
         return;
     }
 
-    // Calibration is still the placeholder, so the gyro bias is not removed yet. When Edward's calibration
-    // goes in, the sample goes through calibration::apply() first and the detector gets the result.
-    detector.feed(sample);  // the hook stays fast: events come out through popEvent() in loop()
+    // the re-zero looks at RAW samples and only changes the bias after 2 s of stillness, never mid-play
+    calibration::opportunisticUpdate(sample);
+
+    ImuSample calibrated;
+    calibration::apply(sample, calibrated);  // gyro bias removed, accel passed through
+    detector.feed(calibrated);  // the hook stays fast: events come out through popEvent() in loop()
+    playerLoad.add(calibrated.accelG);
 }
 
 void handleCommands()
@@ -144,6 +152,7 @@ void sendStatus(uint32_t nowMs)
     status.batteryMv = (uint16_t)battery.packMv();
     status.tempDc = (int16_t)(lastTempC * 10.0f);
     status.tMs = nowMs;
+    status.playerLoadX100 = playerLoad.loadX100();
 
     status.flags = rawStreamOn ? packets::flagRawStreamOn : 0;
     if (gps.degraded())
@@ -154,8 +163,13 @@ void sendStatus(uint32_t nowMs)
     {
         status.flags |= packets::flagLowBattery;
     }
+    bool calStale = calibration::needsRefresh(lastTempC);  // die temp moved > 5 C since calibration, spec 5.1
+    if (calStale)
+    {
+        status.flags |= packets::flagCalStale;
+    }
 
-    // one code slot, so the most serious thing wins: session error, then battery, then GPS
+    // one code slot, so the most serious thing wins: session error, then battery, then GPS, then a stale calibration
     status.errorCode = session.errorCode();
     if (status.errorCode == 0 && battery.level() == BatteryLevel::warning)
     {
@@ -164,6 +178,10 @@ void sendStatus(uint32_t nowMs)
     if (status.errorCode == 0 && gps.degraded())
     {
         status.errorCode = 0x30;  // WARN_GPS_NO_FIX
+    }
+    if (status.errorCode == 0 && calStale)
+    {
+        status.errorCode = 0x40;  // WARN_CAL_STALE: the re-zero catches up at the next still moment, or press Recalibrate
     }
 
     uint8_t buffer[packets::statusSize];
@@ -209,7 +227,7 @@ void loop()
         packets::TelemetryFields telemetry = {};
         telemetry.fixQuality = fix.rmcValid ? fix.fixQuality : 0;
         telemetry.seq = telemetrySeq++;
-        telemetry.tMs = millis();  // ESP32 clock until PPS alignment exists (spec 9)
+        telemetry.tMs = sampler.sessionMs();  // the session clock events use, so touches line up with the GPS track
         telemetry.lat1e7 = fix.lat1e7;
         telemetry.lon1e7 = fix.lon1e7;
         telemetry.speedCms = fix.speedCms;
@@ -221,7 +239,7 @@ void loop()
         sensorBle::sendTelemetry(buffer, sizeof(buffer));
     }
 
-    // The detector settles each event about 150 ms after the impact and queues it (up to 16), so drain the queue here
+    // The detector settles each event about one refractory period (config::detRefractoryMs, 1250 ms) after the impact and queues it (up to 16), so drain the queue here
     DetectedEvent detected;
     while (detector.popEvent(detected))
     {
@@ -232,6 +250,10 @@ void loop()
         eventFields.peakAccelCg = (uint16_t)min(detected.peakAccelG * 100.0f + 0.5f, 3000.0f);  // spec caps at 30 g
         eventFields.peakGyroDps = (uint16_t)min(detected.peakGyroDps + 0.5f, 65535.0f);
         eventFields.confidence = (uint8_t)min(detected.confidence * 100.0f + 0.5f, 100.0f);  // detector gives 0 to 1, the packet wants 0 to 100
+        eventFields.flight4Ms = (uint8_t)min(detected.flightMs / 4.0f + 0.5f, 255.0f);  // jump landings only, else 0
+        eventFields.swingDps = isnan(detected.swingDps) ? 0 : (uint16_t)min(detected.swingDps + 0.5f, 65535.0f);  // 0 = not measured
+        eventFields.impactAngleDeg = detected.impactAngleDeg < 0.0f ? packets::impactAngleUnknown
+                                                                    : (uint8_t)min(detected.impactAngleDeg + 0.5f, 90.0f);  // for the dashboard's mount check
 
         uint8_t buffer[packets::eventSize];
         packets::encodeEvent(eventFields, buffer);
@@ -241,11 +263,16 @@ void loop()
         }
         // a missed event shows up as a seq gap on the webpage
 
-        Serial.printf("event #%u class %u | %.1f g | %.0f dps | conf %u | t %lu ms\n",
+        Serial.printf("event #%u class %u | %.1f g | %.0f dps | angle %.0f deg | kick score %.2f | at contact %.0f dps | ring %.2f | free fall %.0f ms | conf %u | t %lu ms\n",
             (unsigned)eventFields.seq,
             (unsigned)eventFields.eventClass,
             detected.peakAccelG,
             detected.peakGyroDps,
+            detected.impactAngleDeg,
+            detected.kickScore,
+            detected.swingAtContactDps,
+            detected.ringG,
+            detected.freeFallMs,
             (unsigned)eventFields.confidence,
             (unsigned long)eventFields.tMs);
     }

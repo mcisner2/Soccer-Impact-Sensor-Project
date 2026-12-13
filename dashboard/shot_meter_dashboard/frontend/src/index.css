@@ -2016,3 +2016,139 @@ button {
 .dashboard-app .activity-name.is-long {
   font-size: clamp(18px, 5.4vw, 30px);
 }
+
+/* ---------- GPS heatmap ---------- */
+.heatmap svg {
+  width: 100%;
+  height: auto;
+  max-height: 340px;
+  display: block;
+  border-radius: 12px;
+}
+.heatmap-ground {
+  fill: var(--success-soft);
+  stroke: var(--line);
+  stroke-width: 0.5;
+}
+.field-ground {
+  fill: #86c083;
+}
+.field-lines rect,
+.field-lines line,
+.field-lines circle,
+.field-lines path {
+  fill: none;
+  stroke: #ffffff;
+  stroke-opacity: 0.95;
+}
+.field-lines .field-spot {
+  fill: #ffffff;
+  stroke: none;
+}
+.heatmap-scale line {
+  stroke: var(--ink-muted);
+}
+.heatmap-empty {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 140px;
+  border-radius: 12px;
+  background: var(--canvas);
+  color: var(--ink-muted);
+  font-size: 13px;
+  text-align: center;
+  padding: 16px;
+}
+.heatmap-meta,
+.heatmap-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 14px;
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.heatmap-meta span:first-child {
+  font-weight: 600;
+  color: var(--ink);
+}
+.heatmap-legend span,
+.heatmap-legend label {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+.heatmap-legend i {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  display: inline-block;
+}
+
+/* ---------- Effort (player load, jumps) ---------- */
+.effort-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 12px;
+}
+.effort-grid > div {
+  background: var(--canvas);
+  border-radius: 14px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.effort-label {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.effort-grid strong {
+  font-size: 26px;
+  color: var(--ink);
+  font-variant-numeric: tabular-nums;
+}
+.effort-grid small {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+.jump-bars {
+  display: flex;
+  align-items: flex-end;
+  gap: 6px;
+  height: 72px;
+  margin-top: 14px;
+}
+.jump-bars > div {
+  flex: 1;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 3px;
+}
+.jump-bars i {
+  width: 100%;
+  max-width: 22px;
+  background: var(--violet);
+  border-radius: 4px 4px 0 0;
+  display: block;
+}
+.jump-bars span {
+  font-size: 10px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+}
+.effort-note {
+  margin-top: 12px;
+  font-size: 11px;
+  line-height: 1.45;
+  color: var(--ink-faint);
+}
+
+/* Home: six tiles in two even rows */
+.metric-grid.six {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}

@@ -41,6 +41,19 @@ _LOW_BATTERY_MV = 4400  # spec: low-battery warning at <= 4.4 V
 
 
 class MockBLEManager(BaseBLEManager):
+    @staticmethod
+    def _mock_position(t_s: float, origin: Optional[Tuple[float, float]] = None) -> Tuple[int, int, int]:
+        """A made-up player on a pitch: wanders a 70 x 45 m area, lingers on one wing and around the box.
+        Returns (lat e7, lon e7, speed cm/s) at session time t_s. origin = centre (lat, lon), default a spot near campus."""
+        lat0, lon0 = origin or (41.6990, -86.2340)
+        x = 28.0 * math.sin(0.07 * t_s) + 7.0 * math.sin(0.31 * t_s)      # east, metres
+        y = 15.0 * math.sin(0.11 * t_s + 1.0) + 5.0 * math.sin(0.43 * t_s)  # north, metres
+        dx = 28.0 * 0.07 * math.cos(0.07 * t_s) + 7.0 * 0.31 * math.cos(0.31 * t_s)
+        dy = 15.0 * 0.11 * math.cos(0.11 * t_s + 1.0) + 5.0 * 0.43 * math.cos(0.43 * t_s)
+        lat = lat0 + y / 111320.0
+        lon = lon0 + x / (111320.0 * math.cos(math.radians(lat0)))
+        return round(lat * 1e7), round(lon * 1e7), round(math.hypot(dx, dy) * 100)
+
     def __init__(
         self,
         interval_s: float = 0.2,
@@ -55,13 +68,16 @@ class MockBLEManager(BaseBLEManager):
         auto_start: bool = True,
         cal_duration_s: float = 0.3,
         restart_seq_on_session: bool = True,
+        gps_origin: Optional[Tuple[float, float]] = None,
     ) -> None:
         super().__init__()
+        self.gps_origin = gps_origin
         self.interval_s = interval_s
         self.step_delay_s = step_delay_s
         self.drop_every = drop_every
         self.status_every = status_every
         self.event_every = event_every
+        self._load_x100 = 0  # mock player load x 100, grows about 9 units a minute while recording
         self.telemetry_every = telemetry_every
         self.raw_samples_per_batch = raw_samples_per_batch
         self.max_attempts = max_attempts
@@ -123,6 +139,7 @@ class MockBLEManager(BaseBLEManager):
                 # The spec says t_ms is milliseconds since session start, so the device clock
                 # restarts with every new recording.
                 self._clock_base_tick = self._tick
+                self._load_x100 = 0  # the firmware resets player load with each recording
                 if self.restart_seq_on_session:
                     self._seq = {s: 0 for s in Stream}
                     self._sent = {s: 0 for s in Stream}
@@ -186,7 +203,8 @@ class MockBLEManager(BaseBLEManager):
     def _emit_status(self) -> None:
         flags = (_FLAG_RAW_ON if self._raw_on else 0) | (
             _FLAG_LOW_BATTERY if self._battery_mv <= _LOW_BATTERY_MV else 0)
-        self._emit_bytes(encode_status(self._dev_state, self._error, flags, self._battery_mv, 215, self._now_ms()))
+        self._emit_bytes(encode_status(self._dev_state, self._error, flags, self._battery_mv, 215, self._now_ms(),
+                                       player_load_x100=self._load_x100))
 
     def _send(self, stream: Stream, payload_for_seq) -> None:
         """Advance this stream's own counter; maybe 'lose' the packet in the air."""
@@ -212,17 +230,21 @@ class MockBLEManager(BaseBLEManager):
             self._emit_status()
 
         if self._dev_state == RECORDING:
+            self._load_x100 += round(900 / 60 * self.interval_s * (0.6 + 0.8 * (t % 10) / 10))
             if self.telemetry_every and t % self.telemetry_every == 0:
+                lat_e7, lon_e7, speed_cm_s = self._mock_position(ts / 1000.0, self.gps_origin)
                 self._send(Stream.TELEMETRY, lambda seq: encode_telemetry(
-                    fix_quality=1, seq=seq, t_ms=ts,
-                    lat_e7=300000000 + t * 100, lon_e7=-970000000 - t * 100,
-                    speed_cm_s=200 + (t % 9) * 50, satellites=8, hdop_x10=12))
+                    fix_quality=1, seq=seq, t_ms=ts, lat_e7=lat_e7, lon_e7=lon_e7,
+                    speed_cm_s=speed_cm_s, satellites=8, hdop_x10=12))
 
             if self.event_every and t % self.event_every == 0:
                 cls = [c for c in EventClass if c != EventClass.UNKNOWN][(t // self.event_every) % 4]
                 self._send(Stream.EVENT, lambda seq: encode_event(
                     cls, seq, ts, peak_accel_centi_g=1500 + (t % 7) * 50,
-                    peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50)))
+                    peak_gyro_dps=900 + (t % 5) * 40, confidence=50 + (t % 50),
+                    impact_angle_deg=12 + (t % 9) if cls == EventClass.KICK else 35 + (t % 20),
+                    flight_ms=160 + (t % 7) * 30 if cls == EventClass.HARD_IMPACT else 0,
+                    swing_dps={EventClass.KICK: 1400, EventClass.PASS: 700}.get(cls, 120) + (t % 5) * 40))
 
         if self._raw_on:
             n = self.raw_samples_per_batch

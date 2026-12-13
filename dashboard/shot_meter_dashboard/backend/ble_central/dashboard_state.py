@@ -13,6 +13,8 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from .field import active_field
+from .heatmap import build_heatmap
 from .models import ConnectionState, EventClass
 from .view_model import DashboardViewModel
 
@@ -72,6 +74,14 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
     kicks = [e for e in events if e.event_class == EventClass.KICK]
     latest_event = events[-1] if events else None
     peak_event = max(events, key=lambda e: e.peak_accel_centi_g) if events else None
+    # fastest swing: kicks and passes only (a trap or a knock has no swing worth showing); older firmware sends none
+    swings = [e for e in events if e.event_class in (EventClass.KICK, EventClass.PASS) and e.swing_dps]
+    fastest_swing = max(swings, key=lambda e: e.swing_dps) if swings else None
+
+    # ---- activity: player load (from the latest status packet) and jumps (from jump-landing events) ----
+    load = status.player_load if status is not None and (events or session.recording_ms > 0) else None
+    jumps = [e for e in events if e.jump_height_cm is not None]
+    jump_heights = [e.jump_height_cm for e in jumps]
 
     # ---- session clock: how long the sensor has been RECORDING (device time since the recording
     # started). It stops when the session stops, and a new session starts again from 0. ----
@@ -81,7 +91,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
         return {
             "seq": e.sequence_number, "t_s": e.t_ms / 1000.0, "class": e.event_class,
             "name": e.event_class_name, "peak_g": e.peak_accel_g, "peak_dps": e.peak_gyro_dps,
-            "confidence": e.confidence,
+            "confidence": e.confidence, "swing_dps": e.swing_dps,
         }
 
     return {
@@ -112,6 +122,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
             "kicks_per_min": (len(kicks) / (duration_s / 60.0)) if duration_s >= 30 else None,
             "peak_g": peak_event.peak_accel_g if peak_event else None,
             "peak_event": event_dict(peak_event) if peak_event else None,
+            "fastest_swing": event_dict(fastest_swing) if fastest_swing else None,
             "latest_event": event_dict(latest_event) if latest_event else None,
             "events": [event_dict(e) for e in events[-MAX_EVENTS_SENT:]][::-1],  # newest first
         },
@@ -136,6 +147,15 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
                        for p in _downsample(speed_series, MAX_SERIES_POINTS)],
             "estimated_from_gps_speed": True,
         },
+        "activity": {
+            "player_load": load,
+            "load_per_min": (load / (duration_s / 60.0)) if load is not None and duration_s >= 30 else None,
+            "jumps": len(jumps),
+            "max_jump_cm": max(jump_heights) if jump_heights else None,
+            "avg_jump_cm": (sum(jump_heights) / len(jump_heights)) if jump_heights else None,
+            "jump_list": [{"t_s": e.t_ms / 1000.0, "height_cm": round(e.jump_height_cm, 1)} for e in jumps[-MAX_EVENTS_SENT:]],
+        },
+        "heatmap": build_heatmap(session.telemetry, events, active_field()),
         "quality": {
             "missed_packets": vm.missed_packet_count,
             "bad_packets": vm.parse_error_count,

@@ -42,7 +42,8 @@ TEST(PacketParser, DecodesEvent)
         0xB8, 0x0B,  // peak_accel_cg = 0x0BB8 = 3000 (30 g)
         0xF4, 0x01,  // peak_gyro_dps = 0x01F4 = 500
         0x5A,        // confidence = 90
-        0x00         // flags
+        0x00,        // flags
+        0x11         // impact angle = 17 deg
     };
     ParseResult r = parse(bytes.data(), bytes.size());
     ASSERT_EQ(r.error, ParseError::None);
@@ -55,6 +56,18 @@ TEST(PacketParser, DecodesEvent)
     EXPECT_EQ(e->peakGyroDps, 500);
     EXPECT_EQ(e->confidence, 90);
     EXPECT_EQ(e->flags, 0);
+    EXPECT_EQ(e->impactAngleDeg, 17);
+}
+
+TEST(PacketParser, DecodesLegacy14ByteEventWithoutAngle)
+{
+    const std::vector<uint8_t> bytes = {0x02, 0x03, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0xB8, 0x0B, 0xF4, 0x01, 0x5A, 0x00};
+    ParseResult r = parse(bytes.data(), bytes.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*r.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->eventClass, 3);
+    EXPECT_EQ(e->impactAngleDeg, impactAngleUnknown);
 }
 
 TEST(PacketParser, DecodesTelemetryWithNegativeLongitude)
@@ -160,4 +173,42 @@ TEST(PacketParser, RejectsRawShorterThanHeader)
 {
     const std::vector<uint8_t> bytes = {0x04, 0x01, 0x00};
     EXPECT_EQ(parse(bytes.data(), bytes.size()).error, ParseError::BadLength);
+}
+TEST(PacketParser, DecodesStatusWithPlayerLoadAndEventWithFlight)
+{
+    // 16-byte status (since 12/02): player load x 100 = 0x000004D2 = 1234
+    const std::vector<uint8_t> status = {0x01, 0x04, 0x00, 0x00, 0xE0, 0x15, 0xFA, 0x00, 0x88, 0x13, 0x00, 0x00,
+                                         0xD2, 0x04, 0x00, 0x00};
+    ParseResult r = parse(status.data(), status.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const StatusPacket* s = std::get_if<StatusPacket>(&*r.packet);
+    ASSERT_NE(s, nullptr);
+    EXPECT_EQ(s->playerLoadX100, 1234u);
+    // the 12-byte status from older firmware still parses, with no load
+    ParseResult legacy = parse(status.data(), 12);
+    ASSERT_EQ(legacy.error, ParseError::None);
+    EXPECT_EQ(std::get_if<StatusPacket>(&*legacy.packet)->playerLoadX100, 0u);
+
+    // 16-byte event: byte 15 = flight / 4 ms = 50 -> 200 ms
+    const std::vector<uint8_t> ev = {0x02, 0x02, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0xDA, 0x02, 0x90, 0x01, 0x28, 0x00, 0x0A, 0x32};
+    ParseResult re = parse(ev.data(), ev.size());
+    ASSERT_EQ(re.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*re.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->flightMs, 200);
+    EXPECT_EQ(e->impactAngleDeg, 10);
+    EXPECT_EQ(e->swingDps, 0);  // 16-byte packet from 12/02 firmware: no swing speed
+}
+TEST(PacketParser, DecodesEventWithSwingSpeed)
+{
+    // 18-byte event (since 12/05): bytes 16-17 = swing speed, 0x061F = 1567 dps
+    const std::vector<uint8_t> ev = {0x02, 0x01, 0x07, 0x00, 0xE8, 0x03, 0x00, 0x00, 0x8E, 0x0A, 0x2F, 0x07, 0x64, 0x00,
+                                     0x05, 0x00, 0x1F, 0x06};
+    ParseResult r = parse(ev.data(), ev.size());
+    ASSERT_EQ(r.error, ParseError::None);
+    const EventPacket* e = std::get_if<EventPacket>(&*r.packet);
+    ASSERT_NE(e, nullptr);
+    EXPECT_EQ(e->swingDps, 1567);
+    EXPECT_EQ(e->impactAngleDeg, 5);
+    EXPECT_EQ(parse(ev.data(), 17).error, ParseError::BadLength);
 }

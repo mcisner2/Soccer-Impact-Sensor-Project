@@ -3,3 +3,5 @@ __pycache__/
 node_modules/
 .venv/
 *.db
+.DS_Store
+raw_logs/

@@ -6,7 +6,9 @@ detected events and GPS readings. Raw IMU batches are NOT saved (they are large 
 exist in data-collection mode).
 
 Live-test mode also tags the session (sessions.live_test) and keeps the events a person marked
-as wrongly flagged (events.wrong), so the labels can be used to tune the peak detector.
+as wrongly flagged (events.wrong) and the true class picked for each event (events.truth, NULL = not
+labeled), so the labels can be used to tune the peak detector. Touch marks (touch_marks) are touches a person
+marked by hand, with their class, including ones the detector never reported.
 """
 from __future__ import annotations
 
@@ -41,7 +43,15 @@ CREATE TABLE IF NOT EXISTS events (
     peak_gyro_dps  INTEGER NOT NULL,
     confidence     INTEGER NOT NULL,
     flags          INTEGER NOT NULL,
-    wrong          INTEGER NOT NULL DEFAULT 0
+    wrong          INTEGER NOT NULL DEFAULT 0,
+    truth          TEXT,
+    impact_angle   INTEGER,
+    swing_dps      INTEGER
+);
+CREATE TABLE IF NOT EXISTS touch_marks (
+    session_id     INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
+    t_ms           INTEGER NOT NULL,
+    truth          TEXT NOT NULL
 );
 CREATE TABLE IF NOT EXISTS telemetry (
     session_id   INTEGER NOT NULL REFERENCES sessions(id) ON DELETE CASCADE,
@@ -76,6 +86,9 @@ class SessionDatabase:
             conn.executescript(_SCHEMA)
             _ensure_column(conn, "sessions", "live_test", "INTEGER NOT NULL DEFAULT 0")
             _ensure_column(conn, "events", "wrong", "INTEGER NOT NULL DEFAULT 0")
+            _ensure_column(conn, "events", "truth", "TEXT")
+            _ensure_column(conn, "events", "impact_angle", "INTEGER")
+            _ensure_column(conn, "events", "swing_dps", "INTEGER")
 
     def _connect(self) -> sqlite3.Connection:
         conn = sqlite3.connect(self._path)
@@ -85,16 +98,20 @@ class SessionDatabase:
 
     # --- writing ---
     def save_session(self, session: Session, summary: Dict[str, Any], live_test: bool = False,
-                     wrong_events: Optional[Set[int]] = None) -> int:
+                     wrong_events: Optional[Set[int]] = None,
+                     truth_events: Optional[Dict[int, str]] = None,
+                     touch_marks: Optional[List[Dict[str, Any]]] = None) -> int:
         """Write one session (and its events / GPS readings) to disk. Returns the new session id.
 
         `summary` is the dict from build_snapshot(); its numbers are stored as-is so the
         Sessions page can list sessions without recomputing anything.
         `wrong_events` holds the positions (0 = first) of events marked as wrongly flagged.
+        `truth_events` maps positions to the true class a person picked (e.g. "HARD_IMPACT").
         """
         s = summary["session"]
         m = summary["movement"]
         wrong = wrong_events or set()
+        truth = truth_events or {}
         with closing(self._connect()) as conn, conn:
             cur = conn.execute(
                 "INSERT INTO sessions (started_at, saved_at, duration_s, kicks, events_total, peak_g,"
@@ -110,12 +127,17 @@ class SessionDatabase:
             session_id = cur.lastrowid
             conn.executemany(
                 "INSERT INTO events (session_id, seq, t_ms, event_class, peak_accel_cg, peak_gyro_dps,"
-                " confidence, flags, wrong) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                 " confidence, flags, wrong, truth, impact_angle, swing_dps) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     (session_id, e.sequence_number, e.t_ms, int(e.event_class), e.peak_accel_centi_g,
-                     e.peak_gyro_dps, e.confidence, e.flags, 1 if i in wrong else 0)
+                     e.peak_gyro_dps, e.confidence, e.flags, 1 if i in wrong else 0, truth.get(i),
+                     e.impact_angle_deg, e.swing_dps)
                     for i, e in enumerate(session.events)
                 ],
+            )
+            conn.executemany(
+                "INSERT INTO touch_marks (session_id, t_ms, truth) VALUES (?, ?, ?)",
+                [(session_id, m["t_ms"], m["truth"]) for m in touch_marks or []],
             )
             conn.executemany(
                 "INSERT INTO telemetry (session_id, seq, t_ms, fix_quality, lat_e7, lon_e7, speed_cm_s,"
@@ -130,7 +152,9 @@ class SessionDatabase:
         return session_id
 
     def save_once(self, session: Session, summary: Dict[str, Any], live_test: bool = False,
-                  wrong_events: Optional[Set[int]] = None) -> Optional[int]:
+                  wrong_events: Optional[Set[int]] = None,
+                  truth_events: Optional[Dict[int, str]] = None,
+                  touch_marks: Optional[List[Dict[str, Any]]] = None) -> Optional[int]:
         """Save this session unless it was already saved or has nothing in it.
 
         Pressing Stop twice must not create two copies, and a session with no events and no
@@ -139,9 +163,10 @@ class SessionDatabase:
         """
         if session is self._last_saved:
             return None
-        if not session.events and not session.telemetry:
+        if not session.events and not session.telemetry and not touch_marks:
             return None
-        session_id = self.save_session(session, summary, live_test=live_test, wrong_events=wrong_events)
+        session_id = self.save_session(session, summary, live_test=live_test, wrong_events=wrong_events,
+                                       truth_events=truth_events, touch_marks=touch_marks)
         self._last_saved = session
         return session_id
 

@@ -217,3 +217,42 @@ def test_health_endpoint():
             return r.status, await r.json()
 
     assert run(go()) == (200, {"ok": True})
+
+
+# ---------------- activity: player load and jumps (12/02) ----------------
+
+def test_activity_comes_from_status_load_and_jump_events():
+    from ble_central.models import Event, EventClass, Status
+    vm = fresh_vm()
+    a = build_snapshot(vm)["activity"]
+    assert a["player_load"] is None and a["jumps"] == 0 and a["max_jump_cm"] is None
+    vm.session.latest_status = Status(4, 0, 0, 5600, 250, 0, 950)
+    vm.session.recording_ms = 120_000
+    vm.session.events.extend([Event(EventClass.HARD_IMPACT, 0, 1000, 700, 300, 40, 0, 10, 200),
+                              Event(EventClass.HARD_IMPACT, 1, 5000, 650, 280, 40, 0, 12, 300),
+                              Event(EventClass.KICK, 2, 9000, 1500, 900, 90, 0, 15, 0)])
+    a = build_snapshot(vm)["activity"]
+    assert a["player_load"] == 9.5 and a["load_per_min"] == pytest.approx(4.75)
+    assert a["jumps"] == 2 and a["max_jump_cm"] == pytest.approx(11.04, abs=0.01)
+    assert [j["height_cm"] for j in a["jump_list"]] == [4.9, 11.0]
+    json.dumps(build_snapshot(vm))
+
+
+def test_fastest_swing_is_the_fastest_kick_or_pass():
+    from ble_central.models import Event, EventClass
+    vm = fresh_vm()
+    vm.session.events.extend([Event(EventClass.PASS, 0, 1000, 450, 700, 80, 0, swing_dps=690),
+                              Event(EventClass.KICK, 1, 2000, 3000, 1900, 100, 0, swing_dps=1500),
+                              Event(EventClass.HARD_IMPACT, 2, 3000, 800, 2500, 70, 0, swing_dps=2400),  # a knock: no swing
+                              Event(EventClass.KICK, 3, 4000, 2600, 1500, 100, 0)])  # older firmware: no swing speed
+    s = build_snapshot(vm)["session"]
+    assert s["fastest_swing"]["seq"] == 1 and s["fastest_swing"]["swing_dps"] == 1500
+    assert [e["swing_dps"] for e in s["events"]] == [None, 2400, 1500, 690]  # newest first
+    json.dumps(build_snapshot(vm))
+
+
+def test_no_fastest_swing_without_swing_speeds():
+    from ble_central.models import Event, EventClass
+    vm = fresh_vm()
+    vm.session.events.append(Event(EventClass.KICK, 0, 1000, 2600, 1500, 100, 0))
+    assert build_snapshot(vm)["session"]["fastest_swing"] is None

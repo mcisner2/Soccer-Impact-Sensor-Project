@@ -31,6 +31,7 @@ namespace packets
         putU16(out + 4, in.batteryMv);
         putU16(out + 6, (uint16_t)in.tempDc);  // same bits, reader treats it as signed
         putU32(out + 8, in.tMs);
+        putU32(out + 12, in.playerLoadX100);
         return statusSize;
     }
 
@@ -44,6 +45,9 @@ namespace packets
         putU16(out + 10, in.peakGyroDps);
         out[12] = in.confidence;
         out[13] = in.flags;
+        out[14] = in.impactAngleDeg;
+        out[15] = in.flight4Ms;
+        putU16(out + 16, in.swingDps);
         return eventSize;
     }
 

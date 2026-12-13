@@ -30,7 +30,9 @@ TEST(Models, ErrorNameAndMessage)
 TEST(Models, EventClassNamesKeepUnknownValues)
 {
     EXPECT_EQ(eventClassName(1), "KICK");
-    EXPECT_EQ(eventClassName(4), "GROUND_IMPACT");
+    EXPECT_EQ(eventClassName(2), "HARD_IMPACT");
+    EXPECT_EQ(eventClassName(3), "PASS");
+    EXPECT_EQ(eventClassName(4), "TRAP");
     EXPECT_EQ(eventClassName(42), "CLASS_42");
 }
 
