@@ -80,6 +80,10 @@ struct DetectorParams
     uint32_t stillLegContactMs, ringFromMs, ringToMs, jumpFreeFallMinMs, jumpLookbackMs;
     bool keepTrapsStillLeg;  // keep-traps also protects soft peaks with a still leg at contact ...
     uint32_t stillLegKeepMinGapMs;  // ... at least this far from the stronger peak
+    bool useStrideFilter;    // a rhythmic hit along the shin or with a still leg is a running footstep: not reported
+    float strideMinG;
+    uint32_t strideMergeMs, strideGapMinMs, strideGapMaxMs, strideReachMs;
+    uint8_t strideMinNeighbours;
     bool keepTraps;          // classifyPassTrap on: a trap-like peak survives a stronger neighbour at least trapKeepMinGapMs away
     uint32_t trapKeepMinGapMs;
     float kickMaxAngleDeg;
@@ -114,6 +118,7 @@ class Detector
 
         uint32_t droppedEvents() const { return dropped; }          // queue was full, caller is not draining it
         uint32_t forcedResolves() const { return forced; }          // a run of peaks got too long and was decided early
+        uint32_t footstepsDropped() const { return footsteps; }     // hits the running-step filter did not report
         float currentThresholdG() const { return thrCur; }
 
     private:
@@ -127,6 +132,9 @@ class Detector
         void updateThreshold(uint32_t idx);
         float thresholdAt(uint32_t peakIndex) const;
         void onPeak(uint32_t peakIndex, float height);
+        void noteStride(uint32_t peakIndex, float height);
+        bool inStrideRhythm(uint32_t peakIndex) const;
+        bool isFootstep(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
         void resolveCluster(uint32_t lastIdx);
         void pushEvent(const DetectedEvent& e);
         float impactAngle(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const;
@@ -144,6 +152,7 @@ class Detector
         uint32_t angleGravityFromSamples, angleGravityToSamples, angleImpactHalfSamples, trapKeepMinGapSamples;
         uint32_t scoreSwingFromSamples, scoreSwingToSamples;
         uint32_t stillLegContactSamples, ringFromSamples, ringToSamples, jumpLookbackSamples, stillLegKeepMinGapSamples;
+        uint32_t strideMergeSamples, strideGapMinSamples, strideGapMaxSamples, strideReachSamples;
 
         uint32_t count = 0;  // samples fed since reset(), index of the next sample
 
@@ -169,7 +178,13 @@ class Detector
         Peak cluster[maxClusterPeaks];
         size_t clusterCount = 0;
 
+        // recent hard hits for the running-step filter (one per stride after merging), oldest first, ring buffer
+        static constexpr size_t maxStrides = 32;  // > (history 4.65 s + reach 2.2 s) / merge gap 0.3 s
+        uint32_t strideIdx[maxStrides];
+        float strideHeight[maxStrides];
+        size_t strideHead = 0, strideCount = 0;
+
         DetectedEvent queue[eventQueueSize];
         size_t queueHead = 0, queueCount = 0;
-        uint32_t dropped = 0, forced = 0;
+        uint32_t dropped = 0, forced = 0, footsteps = 0;
 };

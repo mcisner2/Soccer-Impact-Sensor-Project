@@ -73,6 +73,13 @@ DetectorParams DetectorParams::fromConfig()
     p.jumpLookbackMs = config::detJumpLookbackMs;
     p.keepTrapsStillLeg = config::detKeepTrapsStillLeg;
     p.stillLegKeepMinGapMs = config::detStillLegKeepMinGapMs;
+    p.useStrideFilter = config::detUseStrideFilter;
+    p.strideMinG = config::detStrideMinG;
+    p.strideMergeMs = config::detStrideMergeMs;
+    p.strideGapMinMs = config::detStrideGapMinMs;
+    p.strideGapMaxMs = config::detStrideGapMaxMs;
+    p.strideReachMs = config::detStrideReachMs;
+    p.strideMinNeighbours = config::detStrideMinNeighbours;
     p.keepTraps = config::detKeepTraps;
     p.trapKeepMinGapMs = config::detTrapKeepMinGapMs;
     p.kickMaxAngleDeg = config::detKickMaxAngleDeg;
@@ -108,6 +115,11 @@ Detector::Detector(const DetectorParams& params) : cfg(params)
     jumpLookbackSamples = cfg.jumpLookbackMs * cfg.sampleRateHz / 1000;
     stillLegKeepMinGapSamples = cfg.stillLegKeepMinGapMs * cfg.sampleRateHz / 1000;
     scoreSwingToSamples = cfg.scoreSwingToMs * cfg.sampleRateHz / 1000;
+    strideMergeSamples = cfg.strideMergeMs * cfg.sampleRateHz / 1000;
+    strideGapMinSamples = cfg.strideGapMinMs * cfg.sampleRateHz / 1000;
+    strideGapMaxSamples = cfg.strideGapMaxMs * cfg.sampleRateHz / 1000;
+    strideReachSamples = cfg.strideReachMs * cfg.sampleRateHz / 1000;
+    if (strideReachSamples < strideGapMaxSamples) strideReachSamples = strideGapMaxSamples;
 
     // the lowest threshold in use: the soft floor when passes and traps are on, otherwise the 5 g floor
     floorG = cfg.classifyPassTrap && cfg.softMinPeakG < cfg.minPeakG ? cfg.softMinPeakG : cfg.minPeakG;
@@ -153,6 +165,9 @@ void Detector::reset()
     queueCount = 0;
     dropped = 0;
     forced = 0;
+    footsteps = 0;
+    strideHead = 0;
+    strideCount = 0;
 }
 
 bool Detector::popEvent(DetectedEvent& out)
@@ -213,6 +228,7 @@ float Detector::thresholdAt(uint32_t peakIndex) const
 
 void Detector::onPeak(uint32_t peakIndex, float height)
 {
+    noteStride(peakIndex, height);  // before the threshold check: strides use their own fixed level
     float thr = thresholdAt(peakIndex);
     if (height < thr)
     {
@@ -325,6 +341,12 @@ void Detector::resolveCluster(uint32_t lastIdx)
 
         const Peak& peak = cluster[i];
         float gyroPeak = gyroPeaks[i];
+
+        if (cfg.classifyPassTrap && cfg.useStrideFilter && isFootstep(peak.index, oldestKept, lastIdx))
+        {
+            footsteps++;  // a running footstrike, not a touch
+            continue;
+        }
 
         DetectedEvent e;
         float angle = -1.0f;
@@ -497,6 +519,84 @@ void Detector::feed(const ImuSample& s)
             resolveCluster(idx);
         }
     }
+}
+
+// Remember a hard hit for the running-step filter. Peaks closer than strideMergeSamples are one hit (the taller wins).
+void Detector::noteStride(uint32_t peakIndex, float height)
+{
+    if (!cfg.useStrideFilter || height < cfg.strideMinG)
+    {
+        return;
+    }
+    if (strideCount > 0)
+    {
+        size_t last = (strideHead + strideCount - 1) % maxStrides;
+        if (peakIndex - strideIdx[last] < strideMergeSamples)
+        {
+            if (height > strideHeight[last])
+            {
+                strideIdx[last] = peakIndex;
+                strideHeight[last] = height;
+            }
+            return;
+        }
+    }
+    if (strideCount == maxStrides)
+    {
+        strideHead = (strideHead + 1) % maxStrides;  // forget the oldest
+        strideCount--;
+    }
+    size_t slot = (strideHead + strideCount) % maxStrides;
+    strideIdx[slot] = peakIndex;
+    strideHeight[slot] = height;
+    strideCount++;
+}
+
+// Running rhythm: a remembered hit strideGapMin to strideGapMax samples before or after the peak, and at least
+// strideMinNeighbours hits from strideGapMin to strideReach samples away (the stride after next, or before last)
+bool Detector::inStrideRhythm(uint32_t peakIndex) const
+{
+    uint32_t close = 0, reach = 0;
+    for (size_t k = 0; k < strideCount; k++)
+    {
+        uint32_t s = strideIdx[(strideHead + k) % maxStrides];
+        uint32_t gap = s > peakIndex ? s - peakIndex : peakIndex - s;
+        if (gap < strideGapMinSamples || gap > strideReachSamples)
+        {
+            continue;
+        }
+        reach++;
+        if (gap <= strideGapMaxSamples)
+        {
+            close++;
+        }
+    }
+    return close >= 1 && reach >= cfg.strideMinNeighbours;
+}
+
+// Running footstrike: part of a stride rhythm, and the push runs along the shin or the leg is nearly still at contact
+// (a strike pushes the shin head-on or from the side while it swings). Hits after the peak count only once they have
+// arrived, so a hit decided early (forced resolve, end of session) may see fewer neighbours.
+bool Detector::isFootstep(uint32_t peakIndex, uint32_t oldestKept, uint32_t lastIdx) const
+{
+    if (!inStrideRhythm(peakIndex))
+    {
+        return false;
+    }
+    float atContact = swingAtContact(peakIndex, oldestKept);
+    if (!isnan(atContact) && atContact < cfg.stillLegMaxDps)
+    {
+        return true;
+    }
+    float d[3];
+    if (!impactVector(peakIndex, oldestKept, lastIdx, d))
+    {
+        return false;
+    }
+    uint8_t along = (uint8_t)(3 - cfg.angleForwardAxis - cfg.angleSideAxis);  // the axis along the shin (y)
+    if (along > 2) return false;
+    float a = fabsf(d[along]);
+    return a > fabsf(d[cfg.angleForwardAxis]) && a > fabsf(d[cfg.angleSideAxis]);
 }
 
 // mean |gyro| over the few samples just before the peak: how fast the leg was moving at contact. NAN without history.

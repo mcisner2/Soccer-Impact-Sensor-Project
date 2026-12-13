@@ -713,6 +713,49 @@ int main()
               "swing speed = fastest gyro before contact (1100 dps), not the 3000 dps knock after it");
     }
 
+    // 29. running-step filter (12/11): rhythmic hits pushing along the shin are footsteps; the same hits spaced out, or
+    // rhythmic hits that strike the shin head-on (a kick after a run-up), are still reported
+    {
+        // hits every gapMs from 3 s to 11 s, 8 g along `axis` (1 = along the shin, 2 = head-on), the leg swinging through contact
+        auto run = [&](bool filter, uint32_t gapMs, int axis, uint32_t* dropped) {
+            DetectorParams p = DetectorParams::fromConfig();
+            p.useStrideFilter = filter;
+            Detector det(p);
+            std::vector<DetectedEvent> out;
+            uint32_t gap = gapMs * fs / 1000;
+            for (uint32_t i = 0; i < 14 * fs; i++)
+            {
+                ImuSample sample = {};
+                sample.tMs = i * 1000 / fs;
+                sample.accelG[1] = 1.0f;
+                if (i + gap / 2 >= 3 * fs && i <= 11 * fs)  // from half a gap early, so the first hit has its swing too
+                {
+                    int d = (int)((i - 3 * fs + gap / 2) % gap) - (int)(gap / 2);
+                    float k = d == 0 ? 1.0f : (d == -1 || d == 1 ? 0.8f : (d == -2 || d == 2 ? 0.5f : 0.0f));
+                    sample.accelG[axis] += 8.0f * k;
+                    if (d >= -30 && d <= 2) sample.gyroDps[0] = 600.0f;
+                }
+                det.feed(sample);
+                DetectedEvent e;
+                while (det.popEvent(e)) out.push_back(e);
+            }
+            det.flush();
+            DetectedEvent e;
+            while (det.popEvent(e)) out.push_back(e);
+            if (dropped) *dropped = det.footstepsDropped();
+            return out;
+        };
+        uint32_t dropped = 0;
+        auto jogOff = run(false, 750, 1, nullptr);
+        auto jog = run(true, 750, 1, &dropped);
+        CHECK(!jogOff.empty() && jog.empty() && dropped == jogOff.size(),
+              "jogging: 8 g hits along the shin every 0.75 s are footsteps, none reported (all reported with the filter off)");
+        auto spaced = run(true, 3000, 1, nullptr);
+        CHECK(spaced.size() == 3, "the same hits 3 s apart are not a rhythm: all 3 reported");
+        auto headOn = run(true, 750, 2, &dropped);
+        CHECK(!headOn.empty() && dropped == 0, "rhythmic hits striking the shin head-on with the leg swinging are not footsteps");
+    }
+
     printf("\n%s (%d failure%s)\n", failures == 0 ? "ALL PASSED" : "SOME FAILED", failures, failures == 1 ? "" : "s");
     return failures == 0 ? 0 : 1;
 }

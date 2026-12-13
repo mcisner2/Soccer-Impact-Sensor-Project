@@ -1,6 +1,7 @@
 // replay_raw_log.cpp
 // Runs a raw IMU log from the dashboard (backend/raw_logs/raw_*.txt, saved with server.py --raw-log) through the
-// firmware detector on a laptop in four modes (peak g only; + impact angle; kick score; kick score + still-leg rule), and scores
+// firmware detector on a laptop in five modes (peak g only; + impact angle; kick score; kick score + still-leg rule;
+// + running-step filter), and scores
 // it against the labeled CSV the
 // /live page downloads for the same session.
 //
@@ -155,15 +156,17 @@ int main(int argc, char** argv)
     printf("%zu samples, gyro bias %.2f %.2f %.2f dps (spread %.2f), %zu labeled events in the CSV\n",
            samples.size(), bias[0], bias[1], bias[2], bestSpread, labels.size());
 
-    const char* modeNames[4] = { "peak g only (angle off, score off)", "peak g + impact angle (score off)",
-                                 "kick score (still-leg off)", "kick score + still-leg rule" };
-    for (int mode = 0; mode < 4; mode++)
+    const char* modeNames[5] = { "peak g only (angle off, score off)", "peak g + impact angle (score off)",
+                                 "kick score (still-leg off)", "kick score + still-leg rule",
+                                 "kick score + still-leg + running-step filter" };
+    for (int mode = 0; mode < 5; mode++)
     {
         DetectorParams params = DetectorParams::fromConfig();
         params.useImpactAngle = mode == 1;
         params.useKickScore = mode >= 2;
-        params.useStillLegRule = mode == 3;
-        params.keepTrapsStillLeg = mode == 3;
+        params.useStillLegRule = mode >= 3;
+        params.keepTrapsStillLeg = mode >= 3;
+        params.useStrideFilter = mode == 4;
         Detector det(params);
         std::vector<DetectedEvent> out;
         for (ImuSample s : samples)
@@ -177,7 +180,7 @@ int main(int argc, char** argv)
         DetectedEvent e;
         while (det.popEvent(e)) out.push_back(e);
 
-        printf("\n=== %s: %zu events ===\n", modeNames[mode], out.size());
+        printf("\n=== %s: %zu events, %u footsteps dropped ===\n", modeNames[mode], out.size(), det.footstepsDropped());
         int correct = 0, scored = 0, missing = 0;
         std::map<std::string, std::pair<int, int>> perClass;  // truth -> (correct, total)
         for (const Label& l : labels)

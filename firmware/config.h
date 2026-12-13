@@ -110,6 +110,19 @@ namespace config
                                                      // traps 1.1 s after a kick were merged because the leg moved to meet the ball)
     constexpr uint32_t detStillLegKeepMinGapMs = 1000;  // ... but only this far from the stronger hit: at 0.6 to 0.8 s after a
                                                         // kick it is the kicking foot landing (5 false traps in the 11/29 kick drills)
+    // Running-step filter (12/11): jogging footstrikes are 4 to 14 g hits every 0.7 to 0.8 s, over the soft floor, and the
+    // 12/11 GPS jog made 12 false events (8 KICK). A hit is a footstep, not reported, when it is part of that rhythm (at
+    // least one other hit 0.45 to 1.1 s before or after it, and a second within 2.2 s, so the first and last strides of a
+    // run count too) and does not look like a strike: the push runs mostly along the shin (y), or the leg is nearly still
+    // at contact. 12/11 jog: 23/29 strides removed; 174 labeled touches (11/29, 12/02): 1 kick rhythmic, 0 removed.
+    // [ASSUMPTION] one 20 s jog sample; no run-up kicks or repeated hops yet
+    constexpr bool detUseStrideFilter = true;        // false = every hit is classified, as before 12/11
+    constexpr float detStrideMinG = 3.5f;            // a hit this hard counts as a stride (same as the soft floor)
+    constexpr uint32_t detStrideMergeMs = 300;       // peaks closer than this are one hit (ringing after a footstrike)
+    constexpr uint32_t detStrideGapMinMs = 450;      // neighbouring stride: at least this far ...
+    constexpr uint32_t detStrideGapMaxMs = 1100;     // ... and at most this far from the hit
+    constexpr uint32_t detStrideReachMs = 2200;      // second neighbour: up to this far (two strides away)
+    constexpr uint8_t detStrideMinNeighbours = 2;    // hits within detStrideReachMs (one of them within detStrideGapMaxMs)
     // Activity metrics (12/02)
     constexpr float loadDeadBandG = 0.02f;           // player load: sample-to-sample accel changes under this are noise
     constexpr float detFlightG = 0.6f;               // jump flight time = longest run under this before a jump landing (the
