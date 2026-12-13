@@ -34,6 +34,7 @@ from aiohttp import WSMsgType, web
 
 from ble_central import BleakBLEManager, DashboardViewModel, MockBLEManager, NotConnectedError
 from ble_central.dashboard_state import build_snapshot
+from ble_central.field import load_field, set_active_field
 from ble_central.live_events import TRUTH_CLASSES, EventLabels, build_live_events, build_live_marks
 from ble_central.raw_logger import RawTextLogger
 from ble_central.session_db import SessionDatabase
@@ -296,14 +297,25 @@ def main() -> None:
                     help="live-test mode: serve the live event log at /live, with marking of wrongly flagged events")
     ap.add_argument("--raw-log", type=Path, nargs="?", const=Path("raw_logs"), default=None, metavar="FOLDER",
                     help="save every raw IMU sample to a text file per session (default folder: raw_logs next to this file)")
+    ap.add_argument("--field", type=Path, default=None, metavar="FILE",
+                    help="field corners for the heatmap (default: field.json next to this file, if it exists)")
+    ap.add_argument("--no-field", action="store_true", help="plain north-up heatmap, no field lines")
     args = ap.parse_args()
 
     here = Path(__file__).resolve().parent
     static = args.static or next((p for p in (here / "dist", here.parent / "frontend" / "dist", here.parent / "shot_meter_app" / "dist") if p.exists()), None)
 
+    field = None
+    field_path = args.field or (here / "field.json")
+    if not args.no_field and field_path.exists():
+        field = load_field(field_path)
+    set_active_field(field)
+
     if args.mock:
+        # the fake player runs around the saved field, so the field view can be tried without a GPS
+        origin = (field.lat0, field.lon0) if field else None
         ble = MockBLEManager(interval_s=0.2, auto_start=not args.manual, cal_duration_s=3.0,
-                             drop_every=args.drop_every, event_every=15, telemetry_every=5)
+                             drop_every=args.drop_every, event_every=15, telemetry_every=5, gps_origin=origin)
     else:
         ble = BleakBLEManager()
 
@@ -320,6 +332,8 @@ def main() -> None:
     print(f"Saved sessions: {'OFF' if archive is None else db_path}")
     if raw_log_dir is not None:
         print(f"Raw IMU log folder: {raw_log_dir}")
+    if field is not None:
+        print(f"Heatmap field: {field.name}, {field.length_m:.0f} x {field.width_m:.0f} m ({field_path})")
     if args.live_test:
         print(f"Live test page: http://{shown_host}:{args.port}/live")
     web.run_app(app, host=args.host, port=args.port, print=None)

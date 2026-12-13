@@ -28,6 +28,10 @@ export interface Heatmap {
   fixes: number;
   dropped: number;
   events: Array<{ x: number; y: number; name: string; t_s: number }>;
+  /** Saved field, in grid metres: runs from (x, y) to (x + length_m, y + width_m). null = plain north-up map. */
+  field?: { name: string; length_m: number; width_m: number; x: number; y: number; off_field: number } | null;
+  /** Name of the saved field when this session was somewhere else. */
+  field_elsewhere?: string | null;
 }
 
 export interface Snapshot {

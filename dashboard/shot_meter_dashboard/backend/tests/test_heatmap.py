@@ -84,3 +84,53 @@ def test_the_mock_player_wanders_a_pitch_sized_area():
     h = build_heatmap(tel)
     assert 40 < h["width_m"] < 110 and 20 < h["height_m"] < 70
     assert all(0 < t.speed_cm_s < 900 for t in tel)       # under 9 m/s, a plausible running speed
+
+
+# ---- field overlay (12/13) ----
+from pathlib import Path
+
+from ble_central.field import Field, load_field
+
+
+def test_the_saved_field_is_a_full_size_pitch_running_north_south():
+    f = load_field(Path(__file__).resolve().parent.parent / "field.json")
+    assert 105 < f.length_m < 117 and 53 < f.width_m < 63
+    assert abs(f.ux) < 0.05 and abs(abs(f.uy) - 1) < 0.01   # length runs north-south
+
+
+def corner(east_m, north_m):
+    return (LAT0 + north_m / 111320.0, LON0 + east_m / (111320.0 * math.cos(math.radians(LAT0))))
+
+
+def test_corners_in_any_order_give_the_same_rotated_field():
+    # a 100 x 60 m pitch turned 30 degrees from east
+    a = math.radians(30)
+    u, v = (math.cos(a), math.sin(a)), (-math.sin(a), math.cos(a))
+    pts = [corner(sx * 50 * u[0] + sy * 30 * v[0], sx * 50 * u[1] + sy * 30 * v[1])
+           for sx, sy in ((-1, -1), (1, 1), (1, -1), (-1, 1))]   # not in order around the field
+    f = Field.from_corners("t", pts)
+    assert abs(f.length_m - 100) < 0.1 and abs(f.width_m - 60) < 0.1
+    # the centre spot lands in the middle, a corner on a corner
+    lat, lon = corner(0, 0)
+    x, y = f.to_field(lat, lon)
+    assert abs(x - 50) < 0.1 and abs(y - 30) < 0.1
+    x, y = f.to_field(*pts[1])
+    assert min(abs(x), abs(x - 100)) < 0.1 and min(abs(y), abs(y - 60)) < 0.1
+
+
+def test_on_the_field_the_heatmap_is_in_field_metres():
+    f = Field.from_corners("Pitch", [corner(-50, -30), corner(50, -30), corner(50, 30), corner(-50, 30)])
+    tel = [fix(i * 1000, -40 + i * 4.0, 10) for i in range(20)]          # a run along the pitch
+    tel.append(fix(20_000, 0, 200))                                       # one fix far off the field
+    h = build_heatmap(tel, [], f)
+    fl = h["field"]
+    assert fl["name"] == "Pitch" and abs(fl["length_m"] - 100) < 0.1 and fl["off_field"] == 1
+    assert abs(h["width_m"] - (100 + 12)) < h["cell_m"] and fl["x"] == pytest.approx(6.0)
+    assert h["field_elsewhere"] is None
+
+
+def test_a_session_somewhere_else_keeps_the_north_up_map():
+    far = Field.from_corners("Far", [corner(1000, 1000), corner(1100, 1000), corner(1100, 1060), corner(1000, 1060)])
+    h = build_heatmap([fix(i * 1000, i * 2.0, 0) for i in range(5)], [], far)
+    assert h["field"] is None and h["field_elsewhere"] == "Far"
+    assert build_heatmap([fix(i * 1000, i * 2.0, 0) for i in range(5)])["field"] is None

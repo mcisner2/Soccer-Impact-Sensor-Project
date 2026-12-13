@@ -13,6 +13,11 @@ Assumptions (tune with real data):
   * a touch is placed at the position interpolated between the fixes around it, if they are at most EVENT_MAX_GAP_S
     apart; touches outside the GPS track (no fix yet, or a long gap) are left off the map.
 The MTK3339 is good to about 3 m in the open, so cells smaller than that would only show noise.
+
+With a saved field (field.py), positions are drawn in field metres instead: x along the pitch, y across it, the grid
+covering the field plus FIELD_MARGIN_M on each side, and the field's size is sent so the dashboard can draw its lines.
+That only happens when at least FIELD_MIN_SHARE of the fixes fall on or near the field; a session somewhere else falls
+back to the north-up map. Fixes beyond the margin are left off (counted in "off_field").
 """
 from __future__ import annotations
 
@@ -21,6 +26,7 @@ from bisect import bisect_left
 from statistics import median
 from typing import Any, Dict, List, Optional, Sequence
 
+from .field import Field
 from .models import Event, Telemetry
 
 M_PER_DEG_LAT = 111_320.0
@@ -31,6 +37,9 @@ MAX_RADIUS_M = 250.0
 MAX_GAP_S = 5.0
 EVENT_MAX_GAP_S = 3.0
 MAX_EVENTS = 300
+FIELD_MARGIN_M = 6.0
+FIELD_NEAR_M = 15.0       # "near the field" for deciding whether the session was played on it
+FIELD_MIN_SHARE = 0.5
 
 
 def _usable(t: Telemetry) -> bool:
@@ -40,32 +49,48 @@ def _usable(t: Telemetry) -> bool:
     return t.hdop_x10 == 255 or t.hdop_x10 / 10.0 <= MAX_HDOP
 
 
-def build_heatmap(telemetry: Sequence[Telemetry], events: Sequence[Event] = ()) -> Optional[Dict[str, Any]]:
+def build_heatmap(telemetry: Sequence[Telemetry], events: Sequence[Event] = (),
+                  field: Optional[Field] = None) -> Optional[Dict[str, Any]]:
     """Time per grid cell (seconds) and touch positions, or None with fewer than two usable fixes."""
     fixes = sorted((t for t in telemetry if _usable(t)), key=lambda t: t.t_ms)
     if len(fixes) < 2:
         return None
 
-    lat0 = median(t.latitude for t in fixes)
-    lon0 = median(t.longitude for t in fixes)
-    m_per_deg_lon = M_PER_DEG_LAT * math.cos(math.radians(lat0))
+    on_field = False
+    off_field = 0
+    if field is not None:
+        fpts = [(t.t_ms / 1000.0, *field.to_field(t.latitude, t.longitude)) for t in fixes]
+        near = sum(1 for _, x, y in fpts
+                   if -FIELD_NEAR_M <= x <= field.length_m + FIELD_NEAR_M and -FIELD_NEAR_M <= y <= field.width_m + FIELD_NEAR_M)
+        on_field = near >= FIELD_MIN_SHARE * len(fpts)
 
-    def to_xy(lat: float, lon: float) -> tuple:
-        return (lon - lon0) * m_per_deg_lon, (lat - lat0) * M_PER_DEG_LAT
+    if on_field:
+        m = FIELD_MARGIN_M
+        pts = [p for p in fpts if -m <= p[1] <= field.length_m + m and -m <= p[2] <= field.width_m + m]
+        off_field = len(fpts) - len(pts)
+        dropped = 0
+        if len(pts) < 2:
+            return None
+        x_min, y_min = -m, -m
+        width, height = field.length_m + 2 * m, field.width_m + 2 * m
+    else:
+        lat0 = median(t.latitude for t in fixes)
+        lon0 = median(t.longitude for t in fixes)
+        m_per_deg_lon = M_PER_DEG_LAT * math.cos(math.radians(lat0))
 
-    pts = []  # (t_s, x east m, y north m)
-    for t in fixes:
-        x, y = to_xy(t.latitude, t.longitude)
-        if math.hypot(x, y) <= MAX_RADIUS_M:
-            pts.append((t.t_ms / 1000.0, x, y))
-    dropped = len(fixes) - len(pts)
-    if len(pts) < 2:
-        return None
+        pts = []  # (t_s, x east m, y north m)
+        for t in fixes:
+            x, y = (t.longitude - lon0) * m_per_deg_lon, (t.latitude - lat0) * M_PER_DEG_LAT
+            if math.hypot(x, y) <= MAX_RADIUS_M:
+                pts.append((t.t_ms / 1000.0, x, y))
+        dropped = len(fixes) - len(pts)
+        if len(pts) < 2:
+            return None
 
-    xs = [p[1] for p in pts]
-    ys = [p[2] for p in pts]
-    x_min, y_min = min(xs), min(ys)
-    width, height = max(xs) - x_min, max(ys) - y_min
+        xs = [p[1] for p in pts]
+        ys = [p[2] for p in pts]
+        x_min, y_min = min(xs), min(ys)
+        width, height = max(xs) - x_min, max(ys) - y_min
     cell = max(BASE_CELL_M, max(width, height) / MAX_CELLS_PER_SIDE)
     cols = int(width // cell) + 1
     rows = int(height // cell) + 1
@@ -113,4 +138,8 @@ def build_heatmap(telemetry: Sequence[Telemetry], events: Sequence[Event] = ()) 
         "fixes": len(pts),
         "dropped": dropped,
         "events": placed,
+        # the field's lines in grid metres: the field runs from (x, y) to (x + length_m, y + width_m). None = north-up map
+        "field": ({"name": field.name, "length_m": field.length_m, "width_m": field.width_m,
+                   "x": -x_min, "y": -y_min, "off_field": off_field} if on_field else None),
+        "field_elsewhere": field.name if field is not None and not on_field else None,
     }

@@ -2030,6 +2030,21 @@ button {
   stroke: var(--line);
   stroke-width: 0.5;
 }
+.field-ground {
+  fill: #86c083;
+}
+.field-lines rect,
+.field-lines line,
+.field-lines circle,
+.field-lines path {
+  fill: none;
+  stroke: #ffffff;
+  stroke-opacity: 0.95;
+}
+.field-lines .field-spot {
+  fill: #ffffff;
+  stroke: none;
+}
 .heatmap-scale line {
   stroke: var(--ink-muted);
 }

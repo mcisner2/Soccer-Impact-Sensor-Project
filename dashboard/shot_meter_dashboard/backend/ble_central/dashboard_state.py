@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from typing import Any, Dict, List, Optional
 
+from .field import active_field
 from .heatmap import build_heatmap
 from .models import ConnectionState, EventClass
 from .view_model import DashboardViewModel
@@ -154,7 +155,7 @@ def build_snapshot(vm: DashboardViewModel) -> Dict[str, Any]:
             "avg_jump_cm": (sum(jump_heights) / len(jump_heights)) if jump_heights else None,
             "jump_list": [{"t_s": e.t_ms / 1000.0, "height_cm": round(e.jump_height_cm, 1)} for e in jumps[-MAX_EVENTS_SENT:]],
         },
-        "heatmap": build_heatmap(session.telemetry, events),
+        "heatmap": build_heatmap(session.telemetry, events, active_field()),
         "quality": {
             "missed_packets": vm.missed_packet_count,
             "bad_packets": vm.parse_error_count,

@@ -732,7 +732,67 @@ function EffortCard({ snap }: { snap: Snapshot | null }) {
   );
 }
 
-/** GPS heatmap: time spent per few-metre cell (blue, darker = longer), touches as dots. North up, to scale. */
+/** Pitch markings at their standard sizes (clamped to small fields), in field metres; toSvg maps a field point. */
+function FieldLines({ length, width, toSvg, stroke }: {
+  length: number;
+  width: number;
+  toSvg: (x: number, y: number) => [number, number];
+  stroke: number;
+}) {
+  const cy = width / 2;
+  const boxDepth = Math.min(16.5, length / 6);
+  const boxHalf = Math.min(20.16, width / 2 - 2);
+  const goalDepth = Math.min(5.5, boxDepth / 2);
+  const goalHalf = Math.min(9.16, boxHalf / 2);
+  const spot = Math.min(11, boxDepth * 0.67);
+  const r = Math.min(9.15, width / 6);
+  const line = (x1: number, y1: number, x2: number, y2: number, key: string) => {
+    const [a, b] = toSvg(x1, y1);
+    const [c, d] = toSvg(x2, y2);
+    return <line key={key} x1={a} y1={b} x2={c} y2={d} />;
+  };
+  const rect = (x1: number, y1: number, x2: number, y2: number, key: string) => {
+    const [a, b] = toSvg(x1, y2);
+    const [c, d] = toSvg(x2, y1);
+    return <rect key={key} x={Math.min(a, c)} y={Math.min(b, d)} width={Math.abs(c - a)} height={Math.abs(d - b)} />;
+  };
+  const dot = (x: number, y: number, key: string) => {
+    const [a, b] = toSvg(x, y);
+    return <circle key={key} cx={a} cy={b} r={stroke * 1.6} className="field-spot" />;
+  };
+  const [ccx, ccy] = toSvg(length / 2, cy);
+  const ends = [0, 1].map((end) => {
+    const sign = end === 0 ? 1 : -1;
+    const x0 = end === 0 ? 0 : length;
+    const ax = x0 + sign * boxDepth;
+    const spotX = x0 + sign * spot;
+    // penalty arc: the part of the circle round the spot that lies outside the box
+    const dy = Math.sqrt(Math.max(r * r - (boxDepth - spot) ** 2, 0));
+    const [p1x, p1y] = toSvg(ax, cy - dy);
+    const [p2x, p2y] = toSvg(ax, cy + dy);
+    return (
+      <g key={`end${end}`}>
+        {rect(Math.min(x0, ax), cy - boxHalf, Math.max(x0, ax), cy + boxHalf, "box")}
+        {rect(Math.min(x0, x0 + sign * goalDepth), cy - goalHalf, Math.max(x0, x0 + sign * goalDepth), cy + goalHalf, "six")}
+        {rect(Math.min(x0, x0 - sign * 1.5), cy - 3.66, Math.max(x0, x0 - sign * 1.5), cy + 3.66, "goal")}
+        {dot(spotX, cy, "spot")}
+        {dy > 0 && <path d={`M ${p1x} ${p1y} A ${r} ${r} 0 0 ${end === 0 ? 0 : 1} ${p2x} ${p2y}`} />}
+      </g>
+    );
+  });
+  return (
+    <g className="field-lines" strokeWidth={stroke}>
+      {rect(0, 0, length, width, "outline")}
+      {line(length / 2, 0, length / 2, width, "half")}
+      <circle cx={ccx} cy={ccy} r={r} />
+      {dot(length / 2, cy, "centre")}
+      {ends}
+    </g>
+  );
+}
+
+/** GPS heatmap: time spent per few-metre cell (blue, darker = longer), touches as dots. To scale: on the saved field
+ * the pitch is drawn lengthways with its lines, anywhere else north is up. */
 function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
   const [showTouches, setShowTouches] = useState(true);
   if (!heatmap || heatmap.cells.length === 0) {
@@ -752,11 +812,17 @@ function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
   const counts: Record<string, number> = {};
   for (const e of heatmap.events) counts[e.name] = (counts[e.name] ?? 0) + 1;
   const dot = Math.max(w, h) / 70;
+  const field = heatmap.field ?? null;
+  const toSvg = (fx: number, fy: number): [number, number] =>
+    field ? [pad + field.x + fx, h - pad - (field.y + fy)] : [0, 0];
 
   return (
     <div className="heatmap">
       <svg viewBox={`0 0 ${w} ${h}`} role="img" aria-label={`Heatmap of ${minutes.toFixed(1)} minutes of GPS positions`}>
-        <rect x="0" y="0" width={w} height={h} className="heatmap-ground" />
+        <rect x="0" y="0" width={w} height={h} className={field ? "heatmap-ground field-ground" : "heatmap-ground"} />
+        {field && (
+          <FieldLines length={field.length_m} width={field.width_m} toSvg={toSvg} stroke={Math.max(w, h) / 400} />
+        )}
         {heatmap.cells.map(([col, row, s]) => (
           <rect
             key={`${col}-${row}`}
@@ -792,7 +858,13 @@ function HeatmapChart({ heatmap }: { heatmap: Heatmap | null }) {
       </svg>
       <div className="heatmap-meta">
         <span>{bar} m</span>
-        <span>North up</span>
+        {field ? (
+          <span>
+            {field.name}, {field.length_m.toFixed(0)} &times; {field.width_m.toFixed(0)} m
+          </span>
+        ) : (
+          <span>North up{heatmap.field_elsewhere ? ` (not on ${heatmap.field_elsewhere})` : ""}</span>
+        )}
         <span>{minutes.toFixed(1)} min tracked</span>
       </div>
       {heatmap.events.length > 0 && (
